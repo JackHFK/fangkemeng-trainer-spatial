@@ -80,7 +80,7 @@ internal fun BattleController.commandCardSize(hasFallbackThrow: Boolean, itemsOp
     else -> CommandCardSize.Standard
 }
 
-/** 头前面板沿用皮革手册与珐琅徽章；显隐、空间位置继续由战斗 Stage 负责。 */
+/** 战斗指令沿用皮革手册与珐琅徽章；显隐、空间位置继续由战斗 Stage 负责。 */
 @Composable
 fun BattleCommandPanel(
     controller: BattleController,
