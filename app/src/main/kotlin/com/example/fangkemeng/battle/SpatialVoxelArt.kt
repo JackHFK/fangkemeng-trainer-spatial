@@ -2,12 +2,11 @@ package com.example.fangkemeng.battle
 
 import android.content.Context
 import com.example.fangkemeng.model.CreatureId
-import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
-import com.pico.spatial.core.ecs.resource.MeshModel
+import com.example.fangkemeng.app.PackedMesh
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.Material
 import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
@@ -22,6 +21,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import android.util.Log
 import org.json.JSONObject
 
 internal object SpatialSkillArt {
@@ -54,6 +60,13 @@ internal object SpatialVoxelArt {
     private var packaged = emptySet<String>()
     private val definitions = mutableMapOf<String, VoxelDefinition>()
     private val motion = mutableMapOf<String, Map<String, VoxelClip>>()
+    private val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private class WarmLoad {
+        val promoted = CompletableDeferred<Unit>()
+        lateinit var job: Deferred<Unit>
+    }
+    // 调度与缓存发布统一在主线程；前后台请求只加入同一份任务。
+    private val loading = mutableMapOf<String, WarmLoad>()
     fun init(context: Context) {
         app = context.applicationContext
         packaged = app.assets.list("voxel").orEmpty().toSet()
@@ -62,7 +75,7 @@ internal object SpatialVoxelArt {
 
     private fun <T> read(key: String, body: DataInputStream.() -> T): T =
         DataInputStream(BufferedInputStream(GZIPInputStream(app.assets.open(
-            "voxel/$key.fgz")))).use(body)
+            "voxel/$key.fgz"), 65536), 65536)).use(body)
 
     @Synchronized
     fun instantiate(key: String): VoxelInstance? {
@@ -78,13 +91,45 @@ internal object SpatialVoxelArt {
     /** 所有入口共用一份定义和动作缓存；解压解析在后台，原生资源在主线程逐批提交。 */
     suspend fun warm(id: CreatureId) = warmAsset(id.name)
 
-    suspend fun warmAsset(key: String) {
+    suspend fun warmAsset(key: String) = warmAsset(key, foreground = true)
+
+    internal suspend fun preloadAsset(key: String) = warmAsset(key, foreground = false)
+
+    private suspend fun warmAsset(key: String, foreground: Boolean) = withContext(Dispatchers.Main.immediate) {
         check("$key.fgz" in packaged) { "缺少资产：$key" }
-        if (key in definitions) return
-        val source=withContext(Dispatchers.IO) { prepare(key) }
+        if (key in definitions) {
+            if (foreground) Log.println(Log.INFO, "FangkemengPreload", "hit asset=$key")
+            return@withContext
+        }
+        val task = loading[key] ?: WarmLoad().also { load ->
+            load.job = loadScope.async(start = CoroutineStart.LAZY) {
+                try { loadAsset(key, load) }
+                finally { if (loading[key] === load) loading.remove(key) }
+            }
+            loading[key] = load
+        }
+        if (foreground && task.promoted.complete(Unit)) {
+            Log.println(Log.INFO, "FangkemengPreload", "foreground asset=$key joined=${task.job.isActive}")
+        }
+        task.job.await()
+    }
+
+    internal fun cancelBackgroundLoads() {
+        val cancelled = loading.filterValues { !it.promoted.isCompleted }
+        cancelled.forEach { (key, task) ->
+            loading.remove(key)
+            task.job.cancel()
+        }
+    }
+
+    private suspend fun loadAsset(key: String, task: WarmLoad) {
+        val timing = com.example.fangkemeng.app.StartupTiming("asset/$key")
+        val source=withContext(Dispatchers.IO) { timing.measure("decode") { prepare(key) } }
         val motionKey = if (key.startsWith("trainer-")) "trainer" else key
         val clips=withContext(Dispatchers.IO) {
-            if ("$motionKey-motion.fgz" in packaged) readClips(motionKey,source.nodes.size) else emptyMap()
+            timing.measure("motion") {
+                if ("$motionKey-motion.fgz" in packaged) readClips(motionKey,source.nodes.size) else emptyMap()
+            }
         }
         if(key in definitions) return
         val allocated=mutableListOf<VoxelComponent>()
@@ -92,7 +137,14 @@ internal object SpatialVoxelArt {
             val nodes=mutableListOf<VoxelNode>()
             for(node in source.nodes) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val meshes=node.meshes.map { it.create().also { component -> allocated.add(component) } }
+                val meshes = node.meshes.map {
+                    // 后台每个网格等一个首页帧；前台提升后沿用原有批次节奏。
+                    BattleAssetPreloader.awaitSubmission(task.promoted)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    timing.measure("create") {
+                        it.create().also { component -> allocated.add(component) }
+                    }
+                }
                 nodes.add(VoxelNode(node.name,node.parent,node.rest,meshes))
                 delay(1)
             }
@@ -100,6 +152,7 @@ internal object SpatialVoxelArt {
                 definitions[key]=VoxelDefinition(nodes,source.aliases,source.height,source.maximum)
                 if (clips.isNotEmpty()) motion[motionKey]=clips
                 allocated.clear()
+                timing.report()
             }
         } finally {
             allocated.forEach { it.mesh.close();it.material.close() }
@@ -121,29 +174,9 @@ internal object SpatialVoxelArt {
                     val metallic = readFloat()
                     val count = readInt().also { require(it in 1..650_000) }
                     val countIndex = readInt().also { require(it in 3..3_000_000 && it % 3 == 0) }
-                    fun xyz() = Vector3(readFloat(), readFloat(), readFloat())
-                    val positions = List(count) { xyz() }
-                    val normals = List(count) { xyz() }
-                    val colors = List(count) { Color4(readFloat(), readFloat(), readFloat(), 1f) }
-                    val indices = buildList(countIndex) {
-                        repeat(countIndex / 3) {
-                            val a = readInt()
-                            val b = readInt()
-                            val c = readInt()
-                            add(a)
-                            // 按格式统一转换，营地、战斗与场景资产共用；不动法线及深度配置。
-                            add(if (magic == LEGACY_RIG_MAGIC) c else b)
-                            add(if (magic == LEGACY_RIG_MAGIC) b else c)
-                        }
-                    }
-                    val min = Vector3(positions.minOf { it.x }, positions.minOf { it.y }, positions.minOf { it.z })
-                    val max = Vector3(positions.maxOf { it.x }, positions.maxOf { it.y }, positions.maxOf { it.z })
-                    val model = MeshModel(positions = positions, normals = normals, colors = colors, triangleIndices = indices)
-                    MeshModel.validateOrThrow(model)
-                    val bounds = BoundingBox(
-                        Vector3((min.x+max.x)*.5f,(min.y+max.y)*.5f,(min.z+max.z)*.5f),
-                        Vector3((max.x-min.x)*.5f+.0001f,(max.y-min.y)*.5f+.0001f,(max.z-min.z)*.5f+.0001f))
-                    PreparedVoxelMesh(model,bounds,"fang-voxel-$key-$index-$meshIndex",
+                    val model = PackedMesh.read(this, count, countIndex,
+                        reverseWinding = magic == LEGACY_RIG_MAGIC, padding = .0001f)
+                    PreparedVoxelMesh(model,"fang-voxel-$key-$index-$meshIndex",
                         roughness, metallic)
                 }
                 PreparedVoxelNode(name,parent,rest,meshes)
@@ -184,14 +217,23 @@ internal object SpatialVoxelArt {
 
 private data class PreparedVoxel(val nodes:List<PreparedVoxelNode>,val aliases:Map<String,Int>,val height:Float,val maximum:Float)
 private data class PreparedVoxelNode(val name:String,val parent:Int,val rest:FloatArray,val meshes:List<PreparedVoxelMesh>)
-private data class PreparedVoxelMesh(val model:MeshModel,val bounds:BoundingBox,val name:String,
+private data class PreparedVoxelMesh(val model:PackedMesh,val name:String,
     val roughness: Float, val metallic: Float) {
     fun create():VoxelComponent {
-        val mesh=MeshResource.createWithMeshModel(model,bounds,name).apply { toGlobal() }
-        val material: Material = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4.WHITE); setRoughness(roughness); setMetallic(metallic); toGlobal()
+        val mesh=model.create(name).apply { toGlobal() }
+        var material: Material? = null
+        try {
+            val pbr = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE)
+            material = pbr
+            pbr.apply {
+                setBaseColor(Color4.WHITE); setRoughness(roughness); setMetallic(metallic); toGlobal()
+            }
+            return VoxelComponent(mesh,pbr)
+        } catch (error: Exception) {
+            material?.close()
+            mesh.close()
+            throw error
         }
-        return VoxelComponent(mesh,material)
     }
 }
 

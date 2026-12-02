@@ -214,12 +214,18 @@ fun BattleStageContent(
             content.addEntity(hmdAnchor)
             content.addEntity(enemyAnchor)
 
+            val enteredAt = android.os.SystemClock.elapsedRealtime()
             val scene = BattleScene(content, node)
+            val constructedAt = android.os.SystemClock.elapsedRealtime()
             sceneRef[0] = scene
             controller.attachScene(scene)
             scope.launch {
                 scene.setupStaticScene()
                 scene.buildSelectedStage()
+                android.util.Log.println(android.util.Log.INFO, "FangkemengPreload",
+                    "stageStatic node=${node.index} constructMs=${constructedAt - enteredAt} " +
+                        "setupMs=${android.os.SystemClock.elapsedRealtime() - constructedAt} " +
+                        "totalMs=${android.os.SystemClock.elapsedRealtime() - enteredAt}")
                 // 关卡固定对手：进入即刷新对手，玩家只需投球开战。
                 controller.chooseNpcOpponent()
                 controller.resumeBattleIfSaved()

@@ -11,6 +11,7 @@ import com.pico.spatial.ui.foundation.dsl.launch
 class FangkemengApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        StartupClock.begin()
         SaveStore.init(this)
         SkillPrimitives.init(this)
         SpatialVoxelArt.init(this)
