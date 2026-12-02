@@ -23,6 +23,7 @@ import kotlin.math.sin
 class UiArtApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.example.fangkemeng.app.StartupClock.begin()
         UiArtFixtures.restoreSaveSlot(this)
         SkillPrimitives.init(this)
         SpatialVoxelArt.init(this)

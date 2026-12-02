@@ -142,6 +142,7 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
     private var panelDepth = Float.NaN
     private var plannedMaxZ = 0f
     private var plannedTop = 0f
+    private var visibleFrames = 0
     // 先沿竖轴横摆，再向下观察。绕窗口 X 轴俯视，避免随模型横摆产生画面侧滚。
     private val displayRotation = run {
         val pitch = Math.toRadians(9.0).toFloat() * .5f
@@ -162,6 +163,7 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
         this.active = active
         this.playing = playing
         this.foreground = foreground
+        if (!active || page == LanternPage.HIDDEN) com.example.fangkemeng.battle.BattleAssetPreloader.pauseHome()
         desiredParty = party.take(3).distinct()
         if (this.page != page) {
             Log.i(TAG, "page=$page scene=${identity()} reuse=${assets != null}")
@@ -211,27 +213,31 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
                 // 首先让附件有机会显示，解压和贴图解码移到后台。
                 yield()
                 val textures = mutableMapOf<String, TextureResource>()
+                val timing = StartupTiming("environment")
                 var submitMs = 0L
                 val data = withContext(Dispatchers.IO) { LanternAssets.read(app) { index, count, source, bitmap ->
                   withContext(Dispatchers.Main) {
                     ensureActive()
                     val began = SystemClock.elapsedRealtime()
-                    if (bitmap != null) textures[source.texture] = own(TextureResource.create(bitmap))
-                    val mesh = own(MeshResource.createWithMeshModel(source.model, source.bounds, "lantern-$index"))
-                    val entity = Entity()
-                    world.addChild(entity)
+                    if (bitmap != null) textures[source.texture] = timing.measure("texture") {
+                        own(TextureResource.create(bitmap))
+                    }
+                    val mesh = timing.measure("mesh") {
+                        own(source.model.create("lantern-$index"))
+                    }
+                    val entity = timing.measure("entity") { Entity().also { world.addChild(it) } }
                     if (source.mode == 0) {
-                        val material = own(PhysicallyBasedMaterial.create(BlendingMode.OPAQUE)).apply {
+                        val material = timing.measure("material") { own(PhysicallyBasedMaterial.create(BlendingMode.OPAQUE)).apply {
                             setBaseColor(source.color)
                             textures[source.texture]?.let(::setBaseColorTexture)
                             setRoughness(source.roughness)
                             setMetallic(source.metalness)
                             if (source.twoSided) setCullingMode(MaterialCullingMode.NONE)
-                        }
-                        entity.components.set(ModelComponent(mesh, material))
+                        } }
+                        timing.measure("component") { entity.components.set(ModelComponent(mesh, material)) }
                         if (source.slot >= 0) moving.add(Node(source.slot, entity, source.emissive, pbr = material))
                     } else {
-                        val material = own(UnlitMaterial.create(
+                        val material = timing.measure("material") { own(UnlitMaterial.create(
                             if (source.mode == 2) BlendingMode.TRANSPARENT else BlendingMode.OPAQUE)).apply {
                             setApplyToneMapping(false)
                             setBaseColor(source.color)
@@ -239,8 +245,8 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
                             textures[source.texture]?.let(::setBaseColorTexture)
                             if (source.twoSided) setCullingMode(MaterialCullingMode.NONE)
                             setOpacity(source.alpha)
-                        }
-                        entity.components.set(ModelComponent(mesh, material))
+                        } }
+                        timing.measure("component") { entity.components.set(ModelComponent(mesh, material)) }
                         if (source.slot >= 0) moving.add(Node(source.slot, entity, unlit = material))
                     }
                     loading = LanternLoading(.04f + .86f * (index + 1) / count)
@@ -249,6 +255,7 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
                     delay(1)
                   }
                 } }
+                timing.report()
                 Log.i(TAG, "decode scene=${identity()} ms=${data.decodeMs} submitMs=$submitMs")
                 data.lights.forEach { source ->
                     val entity = Entity()
@@ -373,11 +380,16 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
                     bounds.min.z >= -half.z && bounds.max.z <= half.z
                 if (inside) {
                     loading = LanternLoading(1f, ready = true)
-                    Log.i(TAG, "ready scene=${identity()} totalMs=${SystemClock.elapsedRealtime() - loadStarted} finalBounds=$bounds")
+                    Log.println(Log.INFO, TAG, "ready scene=${identity()} totalMs=${SystemClock.elapsedRealtime() - loadStarted} launchMs=${StartupClock.elapsed()} finalBounds=$bounds")
                 } else diagnostic("fit outside finalBounds=$bounds half=$half")
             }
         }
         fittedSceneRoot.enabled = active && page != LanternPage.HIDDEN && loading.ready
+        // 完整首页已启用并跨过首帧后才开始预热，不延长首页门禁。
+        if (fittedSceneRoot.enabled) {
+            visibleFrames++
+            if (visibleFrames >= 2) com.example.fangkemeng.battle.BattleAssetPreloader.homeFrame(this, desiredParty)
+        } else visibleFrames = 0
         if (page == LanternPage.HIDDEN) return
         applyFrame()
         if (!loading.ready || !playing) return
@@ -451,6 +463,7 @@ internal class LanternScene(private val app: Context, private val fixedSeconds: 
     }
     override fun close() {
         disposed = true
+        com.example.fangkemeng.battle.BattleAssetPreloader.releaseHome(this)
         job?.cancel()
         partyJob?.cancel()
         partners.values.forEach(CampWanderer::close)
