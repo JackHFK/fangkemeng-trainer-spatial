@@ -48,6 +48,7 @@ internal class SkillCreaturePose(val creature: BattleCreature,private val frame:
     private val rootPosition=creature.skillPlacement.position
     private val rootScale=creature.skillPlacement.scale.native()
     private val rootRotation=EulerAngles(0f,creature.skillPlacement.yawDeg,0f)
+    private val imported=creature as? SpatialVoxelCreature
     var current=SkillRootPose()
         private set
     private val n=creature.joints
@@ -68,6 +69,7 @@ internal class SkillCreaturePose(val creature: BattleCreature,private val frame:
         } }
     }
     fun restore() {
+        if(imported!=null) { imported.restore(); return }
         n.values.forEach { pose(it) }
         flushJoints()
         rootTransform.setPosition(rootPosition.native())
@@ -75,6 +77,7 @@ internal class SkillCreaturePose(val creature: BattleCreature,private val frame:
         rootTransform.setEulerAngles(rootRotation)
     }
     fun socket(name: String): P {
+        imported?.socket(name,frame)?.let { return it }
         val j=when(name) {
             "bud"->node("bulb","crown")
             "paw"->node("pawL","frontLegL","foreLegL")
@@ -95,6 +98,12 @@ internal class SkillCreaturePose(val creature: BattleCreature,private val frame:
         return pos+v(current.x,current.y,0)
     }
     fun apply(s: SkillRecipe,t: Double,hit: Boolean) {
+        if(target && imported!=null) {
+            if(t<=0 || t>=s.end) imported.restore()
+            else imported.receive(s,t,hit,frame)
+            return
+        }
+        if(!target && imported?.cast(s,t,hit,frame)==true) return
         n.values.forEach { pose(it) }
         if(t<=0||t>=s.end) { restore();current=SkillRootPose();return }
         if(target) {

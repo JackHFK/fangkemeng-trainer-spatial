@@ -30,16 +30,15 @@ google-services.json
 # Internal agent and validation material
 .scratch/
 history/
+docs/
+scripts/
 AGENTS.md
 *-AGENTS.md
 debug-*.md
+/debug/
 
-# Generated outputs: publish only the final icon and poster
-/output/*
-!/output/artwork/
-/output/artwork/*
-!/output/artwork/fangkemeng-icon.png
-!/output/artwork/fangkemeng-poster.png
+# Local artwork, authoring sources, and generated deliverables
+/output/
 
 # Packages, diagnostics, and OS files
 *.apk

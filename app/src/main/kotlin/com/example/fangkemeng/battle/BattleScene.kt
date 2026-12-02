@@ -1,18 +1,13 @@
 package com.example.fangkemeng.battle
 
 import com.example.fangkemeng.model.CreatureId
-import com.example.fangkemeng.model.BattleSessionConfig
+import com.example.fangkemeng.model.MapNode
+import com.example.fangkemeng.model.SceneCatalog
 import com.example.fangkemeng.model.Move
 import com.example.fangkemeng.model.Species
 import com.pico.spatial.core.container.SpatialViewContent
-import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.Entity
-import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
-import com.pico.spatial.core.ecs.resource.BlendingMode
-import com.pico.spatial.core.ecs.resource.MeshResource
-import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
-import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
@@ -41,6 +36,7 @@ import kotlin.math.sqrt
  */
 class BattleScene(
     private val content: SpatialViewContent,
+    private val node: MapNode,
 ) {
     /** 精灵球飞行阶段。 */
     enum class BallPhase { IDLE, HELD, THROWN, LANDED }
@@ -112,16 +108,17 @@ class BattleScene(
     var onBallHitArena: () -> Unit = {}
 
     /** 同步初始化：地面 + 战斗矩形 + 光照。 */
-    fun setupStaticScene() {
-        light = Entity().apply {
-            components.set(DirectionalLightComponent(Color4.WHITE, 800f))
-        }.also { content.addEntity(it) }
+    suspend fun setupStaticScene() {
+        SpatialVoxelArt.warmAsset("capsule")
+        light = SharedArtLighting.create().also { content.addEntity(it) }
         addBall()
     }
 
     /** 按当前关卡创建程序化擂台。 */
-    fun buildSelectedStage() {
-        val stage = BattleSessionConfig.selectedStage
+    suspend fun buildSelectedStage() {
+        val stage = SceneCatalog.stageFor(node.arena)
+        SpatialVoxelArt.warmAsset(stage.id)
+        SpatialVoxelArt.warmAsset("trainer-${node.depth.coerceIn(1,7)}")
         voxelStage?.root?.let { runCatching { it.destroy(true) } }
         val built = VoxelStages.build(stage)
         voxelStage = built
@@ -131,8 +128,7 @@ class BattleScene(
     /** 体素训练师入场：固定站在战场左后侧外围，面向玩家；外观随关卡变化。 */
     private fun spawnVoxelTrainer() {
         if (trainer != null) return
-        val level = BattleSessionConfig.currentNode?.index ?: 1
-        val t = VoxelTrainer(TrainerLooks.forLevel(level))
+        val t = VoxelTrainer(node.depth.coerceIn(1,7))
         t.place(ENEMY_TRAINER_POS, ENEMY_TRAINER_YAW, NPC_TARGET_HEIGHT_M / t.nominalHeightM)
         content.addEntity(t.root)
         trainer = t
@@ -194,7 +190,7 @@ class BattleScene(
             }
         }
         if(petTouch.update(dtSec,touching)) {
-            cat?.joints?.get("head")?.entity?.let { head ->
+            (cat?.joints?.get("lookHead") ?: cat?.joints?.get("head"))?.entity?.let { head ->
                 val bounds=head.getVisualBounds(converter,recursive=true,enabledOnly=true)
                 if(!bounds.isEmpty()) {
                     companionHearts.play(Vector3(bounds.center.x,bounds.center.y+bounds.size.y*.5f+.045f,bounds.center.z))
@@ -205,17 +201,8 @@ class BattleScene(
     }
 
     private fun addBall() {
-        val mesh = MeshResource.createSphere(BALL_RADIUS)
-        val mat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4.fromSRGBHex(BALL_COLOR_HEX))
-            setRoughness(0.3f)
-            setMetallic(0.1f)
-        }
-        ball = Entity().apply {
-            components.set(ModelComponent(mesh, mat))
-            components.get(TransformComponent::class.java)?.setPosition(ballPos)
-            enabled = false
-        }.also { content.addEntity(it) }
+        ball = requireNotNull(SpatialVoxelArt.instantiate("capsule")) { "缺少球资产" }
+            .root.apply { enabled=false;content.addEntity(this) }
     }
 
     /** 飞行期间保持弹道，持续握拳和重复按钮都不能重新抓取或投出。 */
@@ -232,8 +219,15 @@ class BattleScene(
         }
     }
 
+    /** 慢速松掌或手部丢失只收回手里的球，不打断飞行。 */
+    fun releaseHeldBall() {
+        if (ballPhase != BallPhase.HELD) return
+        ballPhase = BallPhase.IDLE
+        ball?.enabled = false
+    }
+
     /** 从手势投出：起点为右手追踪世界坐标（转 content），用弹道求解保证落到场地中心。 */
-    fun throwBall(worldFrom: Vector3, worldVelocity: Vector3) {
+    fun throwBall(worldFrom: Vector3) {
         launchToArenaCenter(toContent(worldFrom))
     }
 
@@ -266,8 +260,12 @@ class BattleScene(
         spawnVoxelTrainer()
     }
 
+    var trainerEntryProgress = 1f
+
     /** 双方伙伴入场（精灵球命中后）。训练师位置固定在场外边缘，不随精灵入场移动。 */
     fun spawnFangkemengs(playerSpecies: Species, enemySpecies: Species) {
+        ballPhase = BallPhase.LANDED
+        ball?.enabled = false
         if (playerCreatureId != playerSpecies.creatureId || playerCreature != null) {
             playerCreatureId = playerSpecies.creatureId
             requestCreature(CreatureSlot.PLAYER, playerSpecies.creatureId)
@@ -324,15 +322,17 @@ class BattleScene(
 
     /** 一方伙伴倒下：隐藏对应实体。 */
     fun faint(isPlayer: Boolean) {
-        (if (isPlayer) playerCreature else enemyCreature)?.root?.enabled = false
+        val creature=if(isPlayer) playerCreature else enemyCreature
+        if(creature is SpatialVoxelCreature) creature.faint()
+        else creature?.root?.enabled=false
     }
 
     /** 头顶世界坐标（供 HP 条面板定位）。 */
     fun fangkemengHeadPosition(isPlayer: Boolean): Vector3? {
-        val mon = (if (isPlayer) playerCreature else enemyCreature)?.root ?: return null
-        val t = mon.components.get(TransformComponent::class.java) ?: return null
+        val mon = (if (isPlayer) playerCreature else enemyCreature) ?: return null
+        val t = mon.root.components.get(TransformComponent::class.java) ?: return null
         val p = t.position
-        return Vector3(p.x, p.y + FANGKEMENG_HEIGHT + 0.25f, p.z)
+        return Vector3(p.x, p.y + mon.nominalHeightM*t.scaleVector.y + .13f, p.z)
     }
 
     /** 重新开始一局：移除程序化动物、训练师并把精灵球复位。 */
@@ -361,7 +361,7 @@ class BattleScene(
         flushBuiltCreatures()
         // 训练师：等待投球时托球前伸，开战后收手。
         trainer?.apply {
-            armRaise = if (ballPhase == BallPhase.IDLE) 0.75f else 0.12f
+            armRaise = if (ballPhase == BallPhase.IDLE) 0.75f * trainerEntryProgress else 0.12f
             tick(dtSec)
         }
         companionCreature?.tick(dtSec)
@@ -393,7 +393,10 @@ class BattleScene(
     /** 后台构建一只动物；构建完成后由渲染帧挂载，避免阻塞 UI 线程。 */
     private fun requestCreature(slot: CreatureSlot, creatureId: CreatureId) {
         buildScope.launch {
-            val creature = runCatching { ProceduralCreatureFactory.create(creatureId) }.getOrNull()
+            val creature = runCatching {
+                SpatialVoxelArt.warm(creatureId)
+                SpatialVoxelArt.creature(creatureId)
+            }.getOrNull()
                 ?: return@launch
             builtCreatures.add(BuiltCreature(slot, creatureId, creature))
         }
@@ -413,7 +416,7 @@ class BattleScene(
                     playerCreature = built.creature
                     placeCreature(
                         built.creature,
-                        Vector3(-0.4f, 0f, ARENA_CENTER_Z + ARENA_D / 2f - 0.5f),
+                        Vector3(-.85f, 0f, ARENA_CENTER_Z + .55f),
                         PLAYER_YAW,
                     )
                 }
@@ -426,7 +429,7 @@ class BattleScene(
                     enemyCreature = built.creature
                     placeCreature(
                         built.creature,
-                        Vector3(0.4f, 0f, ARENA_CENTER_Z - ARENA_D / 2f + 0.5f),
+                        Vector3(.85f, 0f, ARENA_CENTER_Z - .55f),
                         ENEMY_YAW,
                     )
                 }
@@ -485,6 +488,7 @@ class BattleScene(
     }
 
     private fun limitedScale(creature: BattleCreature, targetHeight: Float): Float {
+        if(creature is SpatialVoxelCreature && targetHeight==FANGKEMENG_HEIGHT) return 1f
         val targetScale = targetHeight / creature.nominalHeightM
         val limitScale = creature.maxAllowedDimensionM / creature.nominalMaxDimensionM
         return min(targetScale, limitScale)
@@ -621,12 +625,12 @@ class BattleScene(
         const val FANGKEMENG_HEIGHT = 0.7f
 
         // 程序化动物默认朝向 +Z；玩家方转到 -Z，敌方保持 +Z。
-        const val PLAYER_YAW = 180f
-        const val ENEMY_YAW = 0f
+        const val PLAYER_YAW = 123f
+        const val ENEMY_YAW = -57f
 
         const val ARENA_W = 2.5f
         const val ARENA_D = 3.5f
-        const val ARENA_CENTER_Z = -2.5f
+        const val ARENA_CENTER_Z = -3.27f
 
         const val BALL_RADIUS = 0.045f
         const val BALL_COLOR_HEX = "0xE3350DFF"
@@ -636,7 +640,7 @@ class BattleScene(
 
         const val NPC_TARGET_HEIGHT_M = 1.5f
         /** 训练家固定站位：战场后方边缘外侧，站在树冠之间，精灵入场后不再移动。 */
-        val ENEMY_TRAINER_POS = Vector3(-0.35f, 0f, ARENA_CENTER_Z - ARENA_D / 2f - 0.75f)
+        val ENEMY_TRAINER_POS = Vector3(-1.24f, 0f, ARENA_CENTER_Z - 1.72f)
         const val ENEMY_TRAINER_YAW = 5f
         const val COMPANION_RADIUS = 0.3f
         const val COMPANION_TARGET_HEIGHT = 0.46f
@@ -653,7 +657,7 @@ private data class CompanionLookState(
     val headPitchDeg: Float?,
 )
 
-private fun Quat.rotate(v: Vector3): Vector3 {
+internal fun Quat.rotate(v: Vector3): Vector3 {
     val tx = 2f * (y * v.z - z * v.y)
     val ty = 2f * (z * v.x - x * v.z)
     val tz = 2f * (x * v.y - y * v.x)

@@ -39,25 +39,27 @@ import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
 
 /**
- * 应用级视觉令牌：联盟海报语言。
- * 米白纸面 + 纯黑信息条 + 品牌红 + 金，硬边与硬偏移投影。
+ * 应用拥有的玩具冒险美术令牌：祖母绿、铜金、旧纸与木牌。
+ * PicoTheme 的原生颜色角色保持不变。
  */
 object PokeColors {
-    val Ink = Color(0xFF14161C) // design-style: fixed-figma-color ink
-    val Paper = Color(0xFFFBF7EE) // design-style: fixed-figma-color paper
-    val PaperDim = Color(0xFFEFE7D6) // design-style: fixed-figma-color paper-dim
-    val PaperDeep = Color(0xFFE4D8C0) // design-style: fixed-figma-color paper-deep
+    val Ink = Color(0xFF173B2E) // design-style: fixed-figma-color ink
+    val Paper = Color(0xFFF5F1E6) // design-style: fixed-figma-color paper
+    val PaperDim = Color(0xFFEEE8D7) // design-style: fixed-figma-color paper-dim
+    val PaperDeep = Color(0xFFDCD2B7) // design-style: fixed-figma-color paper-deep
+    val MossPaper = Color(0xFFDFE8CE) // design-style: fixed-figma-color moss-paper
+    val Sandline = Color(0xFFBBB498) // design-style: fixed-figma-color sandline
 
-    val BrandRed = Color(0xFFE3350D) // design-style: fixed-figma-color brand-red
-    val BrandRedHi = Color(0xFFFF5A36) // design-style: fixed-figma-color brand-red-hi
-    val Gold = Color(0xFFF0B429) // design-style: fixed-figma-color fangkemeng-gold
-    val GoldSoft = Color(0xFFFFE08A) // design-style: fixed-figma-color gold-soft
-    val Blue = Color(0xFF1F4FD8) // design-style: fixed-figma-color move-blue
-    val Mint = Color(0xFF1E9E6A) // design-style: fixed-figma-color mint
+    val BrandRed = Color(0xFFA8492F) // design-style: fixed-figma-color brand-red
+    val BrandRedHi = Color(0xFFD46B43) // design-style: fixed-figma-color brand-red-hi
+    val Gold = Color(0xFFD8AD61) // design-style: fixed-figma-color fangkemeng-gold
+    val GoldSoft = Color(0xFFFFE2A0) // design-style: fixed-figma-color gold-soft
+    val Blue = Color(0xFF367D96) // design-style: fixed-figma-color move-blue
+    val Mint = Color(0xFF419D70) // design-style: fixed-figma-color mint
 
     val TextHi = Ink
-    val TextMid = Color(0xFF4A4E57) // design-style: fixed-figma-color text-mid
-    val TextLo = Color(0xFF7C8088) // design-style: fixed-figma-color text-lo
+    val TextMid = Color(0xFF505643) // design-style: fixed-figma-color text-mid
+    val TextLo = Color(0xFF5F614F) // design-style: fixed-figma-color text-lo
     val PaperText = Color(0xFFFBF7EE) // design-style: fixed-figma-color paper-text
     val PaperTextDim = Color(0xC7FBF7EE) // design-style: fixed-figma-color paper-text-dim
 
@@ -73,7 +75,7 @@ object PokeColors {
     }
 }
 
-/** 新增操作沿用票券的硬边和纸色/墨色，不改变系统主题角色。 */
+/** 共享木牌按钮，所有既有回调和选中/禁用状态继续由调用方负责。 */
 @Composable
 fun PokeButton(
     onClick: () -> Unit,
@@ -82,17 +84,7 @@ fun PokeButton(
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(3.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (selected) PokeColors.Ink else PokeColors.PaperDeep,
-            contentColor = if (selected) PokeColors.Gold else PokeColors.TextHi,
-        ),
-    ) { content() }
+    com.example.fangkemeng.ui.art.GameButton(onClick, modifier, enabled, selected, content)
 }
 
 /** 精灵球标记（纯代码绘制，无位图资源）。 */
@@ -228,8 +220,8 @@ fun TicketSurface(
             shape = RoundedCornerShape(3.dp),
             contentPadding = PaddingValues(0.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (selected) PokeColors.Ink else PokeColors.Paper,
-                contentColor = if (selected) PokeColors.PaperText else PokeColors.TextHi,
+                containerColor = if (selected) PokeColors.MossPaper else PokeColors.Paper,
+                contentColor = PokeColors.TextHi,
             ),
             onClick = onClick,
             enabled = enabled,
@@ -263,13 +255,13 @@ fun StageTicket(
             Text(
                 text = "%02d".format(index + 1),
                 modifier = Modifier.width(44.dp),
-                color = if (selected) PokeColors.Gold else PokeColors.TextMid,
+                color = if (selected) PokeColors.BrandRed else PokeColors.TextMid,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
             )
             Canvas(Modifier.width(1.dp).height(64.dp)) {
                 drawLine(
-                    color = if (selected) PokeColors.PaperTextDim else PokeColors.Ink.copy(alpha = 0.4f),
+                    color = PokeColors.Ink.copy(alpha = 0.4f),
                     start = Offset(size.width / 2f, 0f),
                     end = Offset(size.width / 2f, size.height),
                     strokeWidth = 2f,
@@ -282,7 +274,7 @@ fun StageTicket(
             ) {
                 Text(
                     text = name,
-                    color = if (selected) PokeColors.PaperText else PokeColors.TextHi,
+                    color = PokeColors.TextHi,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -290,7 +282,7 @@ fun StageTicket(
                 )
                 Text(
                     text = subtitle,
-                    color = if (selected) PokeColors.PaperTextDim else PokeColors.TextMid,
+                    color = PokeColors.TextMid,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -300,14 +292,14 @@ fun StageTicket(
                         Box(
                             Modifier
                                 .background(
-                                    if (selected) PokeColors.PaperText.copy(alpha = 0.10f)
+                                    if (selected) PokeColors.Paper.copy(alpha = 0.65f)
                                     else PokeColors.Ink.copy(alpha = 0.06f),
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(
                                 text = tag,
-                                color = if (selected) PokeColors.PaperTextDim else PokeColors.TextLo,
+                                color = PokeColors.TextLo,
                                 fontSize = 9.sp,
                             )
                         }

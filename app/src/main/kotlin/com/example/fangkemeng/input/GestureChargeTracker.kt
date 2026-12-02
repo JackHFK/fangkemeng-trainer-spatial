@@ -58,7 +58,8 @@ class GestureChargeTracker {
                 gained = (speed - MOVE_DEADZONE) * CHARGE_GAIN * dtSec
             }
         }
-        if (handPos != null) lastPos = handPos
+        // 追踪中断后，从恢复的第一帧重新建立位移基线。
+        lastPos = handPos
 
         progress = if (gained > 0f) {
             (progress + gained).coerceAtMost(1f)

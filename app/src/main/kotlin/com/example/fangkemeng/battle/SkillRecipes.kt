@@ -12,6 +12,7 @@ internal data class SkillLayer(
     val interval: Double = 0.0, val flight: Double = 0.0, val height: Double = .22,
     val pulses: Int = 0, val turns: Double = 4.0, val batch: Int = 0,
     val emitEnd: Double? = null,
+    val trail: Double = .64,
 )
 internal data class SkillRecipe(
     val key: String, val name: String, val element: Element, val action: String,

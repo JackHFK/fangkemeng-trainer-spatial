@@ -41,6 +41,12 @@ import com.example.fangkemeng.ui.HudTitle
 import com.example.fangkemeng.ui.PokeColors
 import com.example.fangkemeng.ui.StageTicket
 import com.example.fangkemeng.ui.TicketSurface
+import com.example.fangkemeng.R
+import com.example.fangkemeng.ui.art.BattleReviewPlate
+import com.example.fangkemeng.ui.art.BrandTitle
+import com.example.fangkemeng.ui.art.ReviewButton
+import com.example.fangkemeng.ui.art.ReviewInk
+import com.example.fangkemeng.ui.art.ReviewTone
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
@@ -84,18 +90,18 @@ fun HpBarPanel(
                 .offset(x = 4.dp, y = 4.dp)
                 .background(PokeColors.Ink.copy(alpha = 0.30f)),
         )
-        Box(Modifier.padding(end = 4.dp, bottom = 4.dp).background(PokeColors.Ink)) {
+        Box(Modifier.padding(end = 4.dp, bottom = 4.dp).background(PokeColors.Sandline)) {
             Column(Modifier.padding(1.dp).background(PokeColors.Paper)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(PokeColors.Ink)
+                        .background(PokeColors.MossPaper)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = index,
-                        color = PokeColors.Gold,
+                        color = PokeColors.TextMid,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.0.sp,
@@ -103,7 +109,7 @@ fun HpBarPanel(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = name,
-                        color = PokeColors.PaperText,
+                        color = PokeColors.Ink,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -441,7 +447,7 @@ private fun MenuShell(
                 .offset(x = 4.dp, y = 4.dp)
                 .background(PokeColors.Ink.copy(alpha = 0.28f)),
         )
-        Box(Modifier.padding(end = 4.dp, bottom = 4.dp).background(PokeColors.Ink)) {
+        Box(Modifier.padding(end = 4.dp, bottom = 4.dp).background(PokeColors.Sandline)) {
             Column(
                 modifier = Modifier.padding(1.dp).background(PokeColors.Paper).padding(14.dp),
             ) {
@@ -501,14 +507,14 @@ private fun MenuTicket(
                 Text(
                     text = index,
                     modifier = Modifier.width(20.dp),
-                    color = if (dark) PokeColors.Gold else PokeColors.TextMid,
+                    color = if (dark) PokeColors.BrandRed else PokeColors.TextMid,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp,
                 )
                 Canvas(Modifier.width(1.dp).height(26.dp)) {
                     drawLine(
-                        color = if (dark) PokeColors.PaperTextDim else PokeColors.Ink.copy(alpha = 0.4f),
+                        color = PokeColors.Ink.copy(alpha = 0.4f),
                         start = Offset(size.width / 2f, 0f),
                         end = Offset(size.width / 2f, size.height),
                         strokeWidth = 2f,
@@ -521,7 +527,6 @@ private fun MenuTicket(
                 text = label,
                 color = when {
                     !enabled -> PokeColors.TextLo.copy(alpha = 0.55f)
-                    dark -> PokeColors.PaperText
                     else -> PokeColors.TextHi
                 },
                 fontSize = if (width != null) 9.sp else 17.sp,
@@ -532,7 +537,7 @@ private fun MenuTicket(
                 Spacer(Modifier.weight(1f))
                 Text(
                     text = trailing,
-                    color = if (dark) PokeColors.Gold else PokeColors.TextLo,
+                    color = PokeColors.TextLo,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = if (width != null) 1.2.sp else 0.sp,
@@ -563,7 +568,7 @@ fun DeployPanel(
                 .offset(x = 4.dp, y = 4.dp)
                 .background(PokeColors.Ink.copy(alpha = 0.30f)),
         )
-        Box(Modifier.padding(end = 4.dp, bottom = 4.dp).background(PokeColors.Ink)) {
+        Box(Modifier.padding(end = 4.dp, bottom = 4.dp).background(PokeColors.Sandline)) {
             Column(Modifier.padding(1.dp).background(PokeColors.Paper).padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     HudTitle("战场部署")
@@ -606,7 +611,7 @@ fun DeployPanel(
                         ) {
                             Text(
                                 text = primaryLabel,
-                                color = PokeColors.PaperText,
+                                color = PokeColors.Ink,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -636,23 +641,24 @@ fun DeployPanel(
     }
 }
 
-/** 战斗结算覆盖层：海报式胜利卡，含关卡进度、金币、升级与解锁。 */
+/** E14–E16 共用一张战果卡，保存失败时主按钮只重试当前战果。 */
 @Composable
 fun ResultOverlay(
     playerWon: Boolean,
-    layer: Int,
+    saveFailed: Boolean = false,
     onExit: () -> Unit,
 ) {
-    com.example.fangkemeng.app.SheetFrame(
-        title = if (playerWon) "战斗胜利" else "战斗失败",
-        width = 470.dp, onClose = null, asAttachment = true,
-    ) {
-        Text("第 $layer 层 · ${if (playerWon) "这场挑战已完成" else "全队伙伴已倒下"}",
-            color = PokeColors.Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text(if (playerWon) "返回路线选择战后奖励。" else "本局挑战结束，前往本局结算。",
-            color = PokeColors.TextMid, fontSize = 18.sp, modifier = Modifier.padding(top = 16.dp))
-        com.example.fangkemeng.ui.PokeButton(onExit, Modifier.fillMaxWidth().padding(top = 24.dp).height(56.dp), selected = true) {
-            Text(if (playerWon) "返回路线领取奖励" else "查看本局结算", fontSize = 20.sp)
+    BattleReviewPlate(R.drawable.review_battle_result) {
+        Box(Modifier.size(width = 332.dp, height = 294.dp).padding(horizontal = 24.dp)) {
+            BrandTitle(if (saveFailed) "战果未保存" else if (playerWon) "战斗胜利" else "战斗失败",
+                Modifier.padding(top = 17.dp), 34.sp, 6.dp, 3.dp, androidx.compose.ui.text.style.TextAlign.Start)
+            Text(if (saveFailed) "当前战果仍在，可重试。"
+                else if (playerWon) "返回路线领取战后奖励。" else "全队倒下，前往本局结算。",
+                Modifier.padding(top = 96.dp), color = if (saveFailed) ReviewInk.warning else ReviewInk.mint,
+                fontSize = 23.sp, maxLines = 1)
+            ReviewButton(
+                if (saveFailed) "重试保存战果" else if (playerWon) "返回路线领取奖励" else "查看本局结算", onExit,
+                Modifier.padding(top = 197.dp).fillMaxWidth().height(74.dp), ReviewTone.Gold, font = 26)
         }
     }
 }

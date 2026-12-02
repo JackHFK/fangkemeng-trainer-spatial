@@ -21,7 +21,7 @@ internal class SkillEffectEngine(private val content: SpatialViewContent) {
     private data class Snapshot(
         override val epoch: Long,val recipe: SkillRecipe,val frame: SkillCastFrame,
         val origin: P,val sockets: Map<String,P>,val viewer: P,
-        val time: Double,val landed: Boolean,val colors: List<SkillMaterialUpdate>,
+        val time: Double,val landed: Boolean,val missed: Boolean,val colors: List<SkillMaterialUpdate>,
     ): Work
     private data class Presented(val epoch: Long,val time: Double,val drawing: SkillPresentation)
     private val executor=Executors.newSingleThreadExecutor { task ->
@@ -56,6 +56,8 @@ internal class SkillEffectEngine(private val content: SpatialViewContent) {
     }
     var viewPosition=v(0,1.6,0)
     val active get()=recipe!=null
+    internal fun publishedFrameAt(seconds: Double):Boolean =
+        published?.let { it.epoch==epoch.get() && kotlin.math.abs(it.time-seconds)<.0001 } ?: false
     fun controls(creature: BattleCreature?) =
         creature!=null&&(sourcePose?.creature===creature||targetPose?.creature===creature)
 
@@ -63,7 +65,7 @@ internal class SkillEffectEngine(private val content: SpatialViewContent) {
         source: BattleCreature?=null,target: BattleCreature?=null,externalClock: Boolean=false) {
         check(!disposed)
         clear()
-        val s=SkillVfx.recipe(move)
+        val s=SpatialSkillArt.apply(SkillVfx.recipe(move))
         val sourceRoot=source?.skillPlacement?.position?:v(from.x,0,from.z)
         val targetRoot=target?.skillPlacement?.position?:v(to.x,0,to.z)
         val f=SkillCastFrame(sourceRoot,targetRoot)
@@ -132,11 +134,13 @@ internal class SkillEffectEngine(private val content: SpatialViewContent) {
         try { sourcePose?.apply(s,age,hit);targetPose?.apply(s,age,hit&&impactResolved) }
         finally { android.os.Trace.endSection() }
         // 所有关节数据在 ECS 线程读取，后台不访问可变的精灵姿态。
-        val sockets=(s.layers.map { it.socket }+listOf("mouth","bud")).distinct()
-            .associateWith { sourcePose?.socket(it)?:origin }
+        val sockets=(s.layers.map { it.socket }+listOf("mouth","bud","body","wingL","wingR","tail","paw")).distinct()
+            .associateWith { sourcePose?.socket(it)?:origin }.toMutableMap()
+        targetPose?.let { sockets["target"]=it.socket("chest") }
+        val missed=impactResolved&&!hit
         val viewer=f.fromWorld(viewPosition)
         val layerMesh=requireNotNull(mesh)
-        val renderer=SkillLayerRenderer(s,f,null,origin,sockets).also { it.viewer=viewer }
+        val renderer=SkillLayerRenderer(s,f,null,origin,sockets,missed).also { it.viewer=viewer }
         rigidCommands.clear()
         val drawing=SkillDrawing(layerMesh,dynamicEnabled=false,rigidCommands=rigidCommands)
         val colors: List<SkillMaterialUpdate>
@@ -151,7 +155,7 @@ internal class SkillEffectEngine(private val content: SpatialViewContent) {
             root?.enabled=true
         } finally { android.os.Trace.endSection() }
         pending.set(Snapshot(epoch.get(),s,f,origin,sockets,viewer,
-            age,hit&&impactResolved,colors))
+            age,hit&&impactResolved,missed,colors))
     }
     private fun layerActive(s: SkillRecipe,l: SkillLayer,time: Double,landed: Boolean): Boolean {
         val onlyHit=l.anchor=="target"&&(l.start>=s.hit-.01||l.kind in hitKinds)
@@ -182,7 +186,7 @@ internal class SkillEffectEngine(private val content: SpatialViewContent) {
     private fun draw(packet: Snapshot) {
         val m=mesh?:return
         val s=packet.recipe
-        val renderer=SkillLayerRenderer(s,packet.frame,null,packet.origin,packet.sockets)
+        val renderer=SkillLayerRenderer(s,packet.frame,null,packet.origin,packet.sockets,packet.missed)
         renderer.viewer=packet.viewer
         m.reset()
         val drawing=SkillDrawing(m)

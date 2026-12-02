@@ -2,8 +2,6 @@
 
 简体中文 | [English](README.md)
 
-![方可梦训练家海报](output/artwork/fangkemeng-poster.png)
-
 **方可梦训练家**是一款面向 PICO 的混合现实伙伴对战游戏。玩家在营地招募和训练方块伙伴，沿分支路线挑战训练师，在真实空间中投球开战，通过回合指令与手势蓄力完成冒险。
 
 ## 玩法
@@ -40,7 +38,7 @@
 
 游戏中的 12 种伙伴、训练师和擂台由长方体、球体等基础几何体组合生成，通过颜色、材质和部件运动表现不同的外形与动作。擂台包含草地、竞技场、森林、熔岩、遗迹、风暴、晶簇、云端和王座九种主题设计。
 
-游戏图标和海报位于 [`output/artwork`](output/artwork/)。
+启动图标打包在 `app/src/main/res/mipmap-*`。各游戏场景共用 `app/src/main/assets/voxel` 中的原生模型、动作和物理材质。
 
 ## 构建与运行
 
@@ -77,7 +75,6 @@ app/src/main/kotlin/com/example/fangkemeng/
   ui/        SpatialUI 控件与主题
 app/src/main/res/   Android 资源与启动图标
 app/src/test/       JVM 单元测试
-output/artwork/    游戏图标与海报
 ```
 
 ## 许可证

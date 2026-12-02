@@ -24,6 +24,7 @@ data class PlayerProfile(
     var revives: Int = 0,
 ) {
     fun levelOf(id: CreatureId): Int = levels[id] ?: 10
+    val battleSquad: RunSquad get() = run.squad ?: RunSquad.freeze(this)
 
     val recruitmentLevel: Int
         get() = unlocked.map(::levelOf).sortedDescending().take(3).lastOrNull() ?: CreatureGrowth.BASE_LEVEL
@@ -41,7 +42,7 @@ data class PlayerProfile(
 
     /** 整份草稿先验证再提交，拒绝部分写入和静默补默认招式。 */
     fun commitPreparation(newParty: List<CreatureId>, newLoadouts: Map<CreatureId, List<String>>): Boolean {
-        if (run.active) return false
+        if (run.active) return CampaignFlow.editLineup(this, newParty, newLoadouts)
         val acceptedParty = newParty.toList()
         val acceptedLoadouts = newLoadouts.mapValues { it.value.toList() }
         if (PreparationDraft.validationIssue(this, acceptedParty, acceptedLoadouts) != null) return false
@@ -64,37 +65,138 @@ data class PlayerProfile(
     companion object { const val START_GOLD = 80 }
 }
 
-/** 进程内共享的玩家状态：首页与 Stage 共用同一份，改动后立即落盘。 */
+sealed interface SaveEntry {
+    data object Empty : SaveEntry
+    data class Existing(val profile: PlayerProfile, val needsMigration: Boolean) : SaveEntry
+    data object Unreadable : SaveEntry
+}
+
+/** 进程内共享的玩家状态：首页与 Stage 共用同一份。 */
 object PlayerState {
     var revision by mutableStateOf(0)
         private set
-    var profile: PlayerProfile = try {
-        SaveStore.load()
-    } catch (_: Throwable) {
-        PlayerProfile()
-    }
+    var entry by mutableStateOf<SaveEntry>(SaveEntry.Empty)
+        private set
+    var profile = PlayerProfile()
 
+    @Synchronized
     fun reload() {
-        profile = SaveStore.load()
+        entry = SaveStore.probe()
+        profile = (entry as? SaveEntry.Existing)?.profile ?: PlayerProfile()
         revision++
     }
 
-    fun persist() {
-        SaveStore.save(profile)
+    /** 只在玩家点选入口时迁移旧档或建立新档；重新探测以免覆盖变化过的存档。 */
+    @Synchronized
+    fun enter(create: Boolean): Boolean {
+        val latest = SaveStore.probe()
+        entry = latest
+        val loaded = when (latest) {
+            SaveEntry.Empty -> if (create) PlayerProfile() else return false
+            is SaveEntry.Existing -> if (!create) latest.profile else return false
+            SaveEntry.Unreadable -> return false
+        }
+        if (latest !is SaveEntry.Existing || latest.needsMigration) {
+            if (!SaveStore.save(loaded)) return false
+        }
+        publish(loaded)
+        return true
+    }
+
+    @Synchronized
+    internal fun startChallenge(replacing: String? = null): Boolean {
+        val next = when (val latest = SaveStore.probe()) {
+            SaveEntry.Empty -> if (replacing == null) PlayerProfile() else return false
+            is SaveEntry.Existing -> latest.profile
+            SaveEntry.Unreadable -> return false
+        }
+        if (next.run.active) {
+            val offer = CampaignFlow.quoteRetreat(next.run) ?: return false
+            if (offer.runId != replacing || !CampaignFlow.abandonRun(next, offer)) return false
+        } else if (replacing != null) return false
+        if (next.run.completed) next.startNewRun()
+        if (!CampaignFlow.beginRun(next) || !SaveStore.save(next)) return false
+        publish(next)
+        return true
+    }
+
+    @Synchronized
+    fun persist(): Boolean {
+        if (entry == SaveEntry.Unreadable || !SaveStore.save(profile)) return false
+        publish(profile)
+        return true
+    }
+
+    /** 先持久化整份候选，再发布；失败时调用方仍持有旧档。 */
+    @Synchronized
+    fun transact(change: (PlayerProfile) -> Boolean): Boolean {
+        if (entry !is SaveEntry.Existing) return false
+        val candidate = profile.copy(
+            party = profile.party.toMutableList(),
+            loadouts = profile.loadouts.toMutableMap(),
+            unlocked = profile.unlocked.toMutableSet(),
+            levels = profile.levels.toMutableMap(),
+            exp = profile.exp.toMutableMap(),
+        )
+        if (!change(candidate) || !SaveStore.save(candidate)) return false
+        publish(candidate)
+        return true
+    }
+
+    private fun publish(loaded: PlayerProfile) {
+        profile = loaded
+        entry = SaveEntry.Existing(loaded, needsMigration = false)
         revision++
     }
 }
 
 object SaveStore {
     private const val FILE = "fangkemeng.save"
+    private const val SCHEMA = 4
     private var prefs: SharedPreferences? = null
+    private var backingFiles: List<java.io.File> = emptyList()
 
-    fun init(context: Context) {
-        prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    fun init(
+        context: Context,
+        slot: String = FILE,
+        decorate: (SharedPreferences) -> SharedPreferences = { it },
+    ) {
+        val app = context.applicationContext
+        backingFiles = listOf(slot + ".xml", slot + ".xml.bak").map {
+            java.io.File(app.applicationInfo.dataDir, "shared_prefs/$it")
+        }
+        prefs = decorate(app.getSharedPreferences(slot, Context.MODE_PRIVATE))
     }
 
+    /** Android 可能将损坏的 XML 读成空映射；已有文件时保护这个档。 */
+    fun probe(): SaveEntry {
+        val p = prefs ?: return SaveEntry.Unreadable
+        return try {
+            when {
+                p.all.isEmpty() -> if (backingFiles.any { it.exists() }) SaveEntry.Unreadable else SaveEntry.Empty
+                else -> {
+                    val schema = p.getInt("runSchema", 0)
+                    require(schema in setOf(0, 2, 3, SCHEMA))
+                    SaveEntry.Existing(decode(p), needsMigration = schema != SCHEMA)
+                }
+            }
+        } catch (_: Exception) {
+            SaveEntry.Unreadable
+        }
+    }
+
+    /** 保留显式加载并迁移的调用；标题只通过 probe 检查，不触发写入。 */
     fun load(): PlayerProfile {
-        val p = prefs ?: return PlayerProfile()
+        return when (val entry = probe()) {
+            SaveEntry.Empty -> PlayerProfile()
+            SaveEntry.Unreadable -> error("无法读取玩家存档")
+            is SaveEntry.Existing -> entry.profile.also {
+                if (entry.needsMigration) check(save(it))
+            }
+        }
+    }
+
+    private fun decode(p: SharedPreferences): PlayerProfile {
         val profile = PlayerProfile(
             party = readCreatureList(p, "party", DemoData.defaultParty).toMutableList(),
             unlocked = readCreatureList(p, "unlocked", DemoData.starters).toMutableSet(),
@@ -133,18 +235,19 @@ object SaveStore {
             }
         }
         val schema = p.getInt("runSchema", 0)
-        profile.run = if (schema in 2..3) RunCodec.decode(requireNotNull(p.getString("runState", null)))
+        profile.run = if (schema in 2..SCHEMA) RunCodec.decode(requireNotNull(p.getString("runState", null)))
             else RunCodec.migrateLegacy(profile, p.getString("runId", null), p.getInt("runLayer", 1),
                 p.getString("runRelics", "").orEmpty().split(',').filter { it.isNotBlank() },
                 p.getInt("pendingRewardNode", 0).takeIf { it > 0 }, p.getString("rewardRelic", null))
         if (schema == 2) profile.run = RunCodec.migrateBranchRoutes(profile.run)
-        if (schema != 3) save(profile)
+        profile.run = profile.run.withLegacySquad(profile)
         return profile
     }
 
-    fun save(profile: PlayerProfile) {
-        val p = prefs ?: return
-        p.edit().apply {
+    fun save(profile: PlayerProfile): Boolean {
+        val p = prefs ?: return false
+        val before = p.all
+        val edit = p.edit().apply {
             putString("party", profile.party.joinToString(",") { it.name.lowercase() })
             putString("unlocked", profile.unlocked.joinToString(",") { it.name.lowercase() })
             putString(
@@ -168,10 +271,23 @@ object SaveStore {
             putInt("totalWins", profile.totalWins)
             putInt("walletGold", profile.gold)
             remove("runGold")
-            putInt("runSchema", 3)
-            putString("runState", RunCodec.encode(profile.run))
+            putInt("runSchema", SCHEMA)
+            putString("runState", RunCodec.encode(profile.run.withLegacySquad(profile)))
             listOf("runActive", "runLayer", "runRelics", "runId", "pendingRewardNode", "rewardRelic").forEach(::remove)
-        }.apply()
+        }
+        if (edit.commit()) return true
+        // commit 先改进程内映射。失败时复原它，不能在本进程读到未确认的新档。
+        if (p.all != before) p.edit().clear().apply {
+            for ((key, value) in before) when (value) {
+                is String -> putString(key, value)
+                is Int -> putInt(key, value)
+                is Long -> putLong(key, value)
+                is Float -> putFloat(key, value)
+                is Boolean -> putBoolean(key, value)
+                is Set<*> -> putStringSet(key, value.filterIsInstance<String>().toSet())
+            }
+        }.commit()
+        return false
     }
 
     private fun readCreatureList(
@@ -183,6 +299,6 @@ object SaveStore {
         val ids = raw.split(',')
             .filter { it.isNotBlank() }
             .mapNotNull { name -> CreatureId.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } }
-        return ids.ifEmpty { fallback }
+        return ids
     }
 }

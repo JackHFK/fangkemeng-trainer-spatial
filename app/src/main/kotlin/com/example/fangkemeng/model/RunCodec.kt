@@ -3,7 +3,8 @@ package com.example.fangkemeng.model
 /** 内部字段无分隔符；保存实体图而非重新运行生成器。 */
 object RunCodec {
     fun encode(run: RunState): String = listOf(
-        run.id, run.seed.toString(), run.phase.name, run.selectedNode?.toString().orEmpty(),
+        run.id, run.seed.toString(), if (run.phase == RunPhase.ABANDONED) RunPhase.LOST.name else run.phase.name,
+        run.selectedNode?.toString().orEmpty(),
         run.path.joinToString(","), run.gold.toString(), run.settledGold.toString(),
         run.hp.entries.joinToString(";") { "${it.key.name},${it.value}" }, run.relics.joinToString(","),
         run.pendingRewardNode?.toString().orEmpty(),
@@ -11,34 +12,62 @@ object RunCodec {
         run.nodes.joinToString(";") { node -> listOf(node.index, node.type.name, node.title, node.enemyLevel, node.rewardGold,
             node.roster.joinToString(",") { it.name }, node.depth, node.lane, node.next.joinToString(","), node.arena, node.hpScale).joinToString("|") },
         run.battle?.let { battle ->
-            fun team(values: List<MonBattleState>) = values.joinToString(";") { "${it.hp},${it.energy},${it.status?.name.orEmpty()}" }
+            fun sample(v: MonBattleState) = "${v.hp},${v.energy},${v.status?.name.orEmpty()}"
+            fun team(values: List<MonBattleState>) = values.joinToString(";", transform = ::sample)
+            val reserves = battle.reserves.entries.joinToString(";") { "${it.key.name}:${sample(it.value)}" }
             listOf(team(battle.player), team(battle.enemy), battle.playerActive, battle.enemyActive,
-                battle.turn, battle.enemyHasSwitched, battle.companionEnergy).joinToString("|")
+                battle.turn, battle.enemyHasSwitched, battle.companionEnergy, reserves).joinToString("|")
         }.orEmpty(),
-    ).joinToString("\n")
+    ).joinToString("\n") + (when {
+        run.phase == RunPhase.ABANDONED -> "\n${RunPhase.ABANDONED.name}"
+        run.pendingRewardNode != null && run.pendingRewardPaidToWallet -> "\nREWARD_PAID_TO_WALLET"
+        run.squad != null -> "\n"
+        else -> ""
+    }) + (run.squad?.let { squad ->
+        fun <T> keyed(values: Map<CreatureId, T>, serialize: (T) -> String) =
+            values.entries.joinToString(";") { "${it.key.name}:${serialize(it.value)}" }
+        "\n" + listOf(keyed(squad.levels, Int::toString), squad.party.joinToString(",") { it.name },
+            keyed(squad.loadouts) { it.joinToString(",") }).joinToString("|")
+    } ?: "")
 
     fun decode(raw: String): RunState {
         val p = raw.split('\n')
         fun ints(raw: String) = raw.split(',').filter(String::isNotEmpty).map(String::toInt)
+        fun <T> keyed(raw: String, parse: (String) -> T): Map<CreatureId, T> =
+            raw.split(';').filter(String::isNotEmpty).associate { row ->
+                val (id, data) = row.split(':', limit = 2)
+                CreatureId.valueOf(id) to parse(data)
+            }
         val nodes = p[11].split(';').map { row ->
             val n = row.split('|')
             MapNode(n[0].toInt(), NodeType.valueOf(n[1]), n[2], n[3].toInt(), n[4].toInt(),
                 n[5].split(',').map(CreatureId::valueOf), n[6].toInt(), n[7].toInt(), ints(n[8]), n[9].toInt(), n[10].toFloat())
         }
         val saved = p[12].takeIf(String::isNotBlank)?.split('|')?.let { b ->
-            fun team(raw: String) = raw.split(';').map { row ->
+            fun sample(row: String): MonBattleState {
                 val m = row.split(',')
-                MonBattleState(m[0].toInt(), m[1].toInt(), m[2].takeIf(String::isNotEmpty)?.let(StatusEffect::valueOf))
+                return MonBattleState(m[0].toInt(), m[1].toInt(), m[2].takeIf(String::isNotEmpty)?.let(StatusEffect::valueOf))
             }
-            SavedBattle(team(b[0]), team(b[1]), b[2].toInt(), b[3].toInt(), b[4].toInt(), b[5].toBoolean(), b[6].toFloat())
+            fun team(raw: String) = raw.split(';').map(::sample)
+            SavedBattle(team(b[0]), team(b[1]), b[2].toInt(), b[3].toInt(), b[4].toInt(), b[5].toBoolean(), b[6].toFloat(),
+                keyed(b.getOrNull(7).orEmpty().trim(), ::sample))
         }
-        return RunState(seed = p[1].toInt(), nodes = nodes, phase = RunPhase.valueOf(p[2]), selectedNode = p[3].toIntOrNull(),
+        val squad = p.getOrNull(14)?.trim()?.takeIf(String::isNotEmpty)?.split('|')?.let { a ->
+            RunSquad(keyed(a[0], String::toInt), a[1].split(',').map(CreatureId::valueOf),
+                keyed(a[2]) { it.split(',') })
+        }
+        // 老包读到 LOST 和同一笔实付；新包用尾字段区分撤回。
+        val extension = p.getOrNull(13)
+        val phase = if (p[2] == RunPhase.LOST.name && extension == RunPhase.ABANDONED.name)
+            RunPhase.ABANDONED else RunPhase.valueOf(p[2])
+        return RunState(seed = p[1].toInt(), nodes = nodes, phase = phase, selectedNode = p[3].toIntOrNull(),
             path = ints(p[4]), gold = p[5].toInt(), settledGold = p[6].toInt(),
             hp = p[7].split(';').filter(String::isNotEmpty).associate { it.split(',').let { v -> CreatureId.valueOf(v[0]) to v[1].toInt() } },
             relics = p[8].split(',').filter(String::isNotEmpty), id = p[0], pendingRewardNode = p[9].toIntOrNull(),
             rewardChoices = p[10].split(';').filter(String::isNotEmpty).map { row ->
                 row.split('|').let { RewardChoice(it[0], it[1], it[2], it[3].takeIf(String::isNotEmpty)) }
-            }, battle = saved)
+            }, battle = saved, pendingRewardPaidToWallet = extension == "REWARD_PAID_TO_WALLET" && p[9].isNotEmpty(),
+            squad = squad)
     }
 
     /** 旧交叉图收为单路，已走或已确认的下一战保持原节点。 */
@@ -81,7 +110,7 @@ object RunCodec {
                 if (choices[2].id == choices[1].id) choices[2] = Relic.entries.first { it.id !in relics && it.id != relic.id }
                     .let { RewardChoice("relic:${it.id}", it.displayName, it.description, it.id) }
             }
-            run = run.copy(pendingRewardNode = rewardNode, rewardChoices = choices)
+            run = run.copy(pendingRewardNode = rewardNode, rewardChoices = choices, pendingRewardPaidToWallet = true)
         } else if (path.size == CampaignMap.DEPTHS) run = run.copy(phase = RunPhase.WON)
         return run
     }
