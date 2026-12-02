@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,7 +21,6 @@ import com.example.fangkemeng.app.MinimizeHomeOnStageResume
 import com.example.fangkemeng.app.GameNavigationState
 import com.example.fangkemeng.app.HomeDestination
 import com.example.fangkemeng.app.RunResultReason
-import com.example.fangkemeng.model.BattleSessionConfig
 import com.example.fangkemeng.model.PlayerState
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.TransformComponent
@@ -31,7 +31,7 @@ import com.pico.spatial.tracking.hand.HandTrackingProvider
 import com.pico.spatial.tracking.hmd.HMDPose
 import com.pico.spatial.tracking.hmd.HMDTrackingData
 import com.pico.spatial.tracking.hmd.HMDTrackingProvider
-import com.pico.spatial.ui.design.PicoTheme
+import com.example.fangkemeng.ui.FangkemengTheme
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
@@ -42,11 +42,20 @@ private const val PANEL_COMMAND = 2
 private const val PANEL_ENEMY = 8
 private const val PANEL_RESULT = 6
 private const val PANEL_STATUS = 3
-private const val PANEL_LEFT = 4
+private const val ENEMY_PLATE_RISE_M = .12f
+private val CommandPosition = Vector3(.208f, -.218f, -.71f)
+// 选招留白只调整这块附件的高度；保留其它战斗状态的机位和命中面。
+private val SelectCommandPosition = Vector3(.231f, -.282f, -.71f)
+private val NoticeCommandPosition = Vector3(.223f, -.299f, -.71f)
+private val FullCommandPosition = Vector3(.223f, -.265f, -.71f)
 
 /** 战斗 Stage 内容：手部追踪 + 头前统一指令面板 + 3D 场景。 */
 @Composable
-fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
+fun BattleStageContent(
+    navigation: GameNavigationState = GameNavigationState,
+    chargeAnchorOverride: ((Float) -> Vector3?)? = null,
+    leftJointsOverride: (() -> Map<String, Vector3>?)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navigator = LocalSpatialNavigator.current
@@ -66,16 +75,20 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
     }
     MinimizeHomeOnStageResume()
 
+    var leaving by remember { mutableStateOf(false) }
     val saveAndReturnToRoute: () -> Unit = {
-        if (controller.canReturnToMap) scope.launch {
-            controller.persistBattle()
+        if (!leaving && controller.saveForExit()) {
+            leaving = true
+            scope.launch {
             navigation.showDestination(HomeDestination.Route)
             navigator.restoreWindowContainer(HOME_WINDOW_CONTAINER_ID)
             navigator.closeStage()
+            }
         }
     }
     val leaveResult: () -> Unit = {
-        scope.launch {
+        if (!leaving && controller.retryBattleResult()) scope.launch {
+            leaving = true
             navigation.showDestination(if (controller.resultPlayerWon) HomeDestination.Route else
                 HomeDestination.RunResult(RunResultReason.DEFEATED))
             navigator.restoreWindowContainer(HOME_WINDOW_CONTAINER_ID)
@@ -100,12 +113,9 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
         }
     }
 
-    // 头部跟随锚点：常驻小信息条与结算面板挂在头前方；敌方名牌挂在敌方头顶；
-    // 完整指令面板在左手张开时挂到左手附近。
+    // 指令与结算跟随视线，敌方名牌仍由角色位置锚定。
     val hmdAnchor = remember { Entity() }
     val enemyAnchor = remember { Entity() }
-    val leftAnchor = remember { Entity() }
-    val leftAnchorReady = remember { mutableStateOf(false) }
     val sceneRef = remember { arrayOfNulls<BattleScene>(1) }
     val loop = remember { SpatialFrameLoop() }
     val node = controller.currentNode
@@ -118,16 +128,23 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
         }
     }
 
-    val leftTracked = handData.left != null
-    val leftReady = leftTracked && leftAnchorReady.value
+    val replayLeft = leftJointsOverride?.invoke()
+    val leftTracked = replayLeft != null || handData.left != null
     val inTurn = controller.phase == GamePhase.BATTLE_TURN
-    // 左手可用：完整指令面板只在张开时出现；常驻只保留一条小信息条。
-    val showLeftPanel = !controller.exitConfirmationVisible && leftReady && inTurn && !controller.resolving &&
-        (controller.leftMenuVisible || controller.switchMenuVisible)
+    // 张手可展开，但主要指令始终在固定位置，不与手边面板争焦点。
     val showHeadPanel = controller.exitConfirmationVisible || controller.phase == GamePhase.ARENA_IDLE ||
         controller.phase == GamePhase.BATTLE_SETUP ||
-        (inTurn && !leftReady)
-    val showStatus = !controller.exitConfirmationVisible && leftReady && inTurn && !showLeftPanel
+        (inTurn && (!leftTracked || controller.leftMenuVisible || controller.switchMenuVisible ||
+            controller.charging || controller.resolving || controller.enemyReplacing))
+    val showStatus = !showHeadPanel && inTurn
+    val needsFallbackThrow = handData.right == null
+    val bagOpen = rememberBattleBag(controller, panelVisible = showHeadPanel)
+    val commandPosition by rememberUpdatedState(when (controller.commandCardSize(needsFallbackThrow, bagOpen.value)) {
+        CommandCardSize.Standard -> CommandPosition
+        CommandCardSize.Select -> SelectCommandPosition
+        CommandCardSize.Notice -> NoticeCommandPosition
+        CommandCardSize.Full -> FullCommandPosition
+    })
 
     val commandContent: @Composable () -> Unit = {
         BattleCommandPanel(
@@ -140,6 +157,8 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
             onUseRevive = { controller.useRevive() },
             onAssist = { controller.triggerCompanionAssist() },
             onReturnToMap = saveAndReturnToRoute,
+            onFallbackThrow = if (needsFallbackThrow) controller::throwBallFallback else null,
+            bagOpen = bagOpen,
         )
     }
 
@@ -149,32 +168,20 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
                     setQuaternion(hmdData.hmdPose.rotation)
                 }
                 sceneRef[0]?.fangkemengHeadPosition(isPlayer = false)?.let { head ->
-                    // 名牌贴在敌方头顶上方，朝向始终跟随头显，保证名牌正面可见。
+                    // 纸牌新增的厚边和落影需要留白，避免盖住模型顶部。
                     enemyAnchor.components.get(TransformComponent::class.java)?.apply {
-                        setPosition(Vector3(head.x, head.y + 0.08f, head.z + 0.35f))
+                        setPosition(Vector3(head.x, head.y + ENEMY_PLATE_RISE_M, head.z + 0.35f))
                         setQuaternion(hmdData.hmdPose.rotation)
                     }
                 }
-                // 左手张开时，完整指令面板跟随左掌位置。
-                var anchorReady = false
-                controller.leftMenuAnchor()?.let { raw ->
-                    sceneRef[0]?.toContent(raw)?.let { local ->
-                        leftAnchor.components.get(TransformComponent::class.java)?.apply {
-                            setPosition(local)
-                            setQuaternion(hmdData.hmdPose.rotation)
-                        }
-                        anchorReady = true
-                    }
-                }
-                leftAnchorReady.value = anchorReady
                 val right = HandJointMapper.rightJoints(handData)
-                val left = HandJointMapper.leftJoints(handData)
+                val left = replayLeft ?: HandJointMapper.leftJoints(handData)
                 sceneRef[0]?.updateCompanionCat(dt, hmdData.hmdPose.position, hmdData.hmdPose.rotation)
-                controller.tick(dt, right, left)
+                controller.tick(dt, right, left, chargeAnchorOverride)
                 sceneRef[0]?.updateCompanionTouch(dt, right, left)
     })
 
-    PicoTheme {
+    FangkemengTheme {
         SpatialView(
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 detectSpatialTapGesture(context, TargetEntity.any()) { }
@@ -186,26 +193,18 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
                 AttachmentPanel(PANEL_STATUS) {
                     if (showStatus) BattleStatusStrip(controller)
                 }
-                AttachmentPanel(PANEL_LEFT) {
-                    if (showLeftPanel) commandContent()
-                }
                 AttachmentPanel(PANEL_ENEMY) {
-                    if (controller.phase == GamePhase.BATTLE_TURN && controller.enemyHp > 0) {
-                        EnemyPlate(
-                            name = controller.enemyName,
-                            level = controller.enemyLevel,
-                            element = controller.enemyElement,
-                            hp = controller.enemyHp,
-                            maxHp = controller.enemyMaxHp,
-                            status = controller.enemyStatus,
-                        )
+                    // E16 仍在当前擂台；有存活对手时保留其实际名牌。
+                    if (controller.enemyHp > 0 && (inTurn ||
+                        (controller.phase == GamePhase.RESULT && controller.resultSaveFailed))) {
+                        EnemyPlate(controller)
                     }
                 }
                 AttachmentPanel(PANEL_RESULT) {
                     if (controller.phase == GamePhase.RESULT) {
                         ResultOverlay(
                             playerWon = controller.resultPlayerWon,
-                            layer = controller.battle?.layer ?: 1,
+                            saveFailed = controller.resultSaveFailed,
                             onExit = leaveResult,
                         )
                     }
@@ -214,14 +213,12 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
         ) { content, attachments ->
             content.addEntity(hmdAnchor)
             content.addEntity(enemyAnchor)
-            content.addEntity(leftAnchor)
 
-            BattleSessionConfig.selectedStage = com.example.fangkemeng.model.SceneCatalog.stageFor(node.arena)
-            val scene = BattleScene(content)
+            val scene = BattleScene(content, node)
             sceneRef[0] = scene
             controller.attachScene(scene)
-            scene.setupStaticScene()
             scope.launch {
+                scene.setupStaticScene()
                 scene.buildSelectedStage()
                 // 关卡固定对手：进入即刷新对手，玩家只需投球开战。
                 controller.chooseNpcOpponent()
@@ -229,11 +226,9 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
             }
 
             val placed = mutableSetOf<Int>()
-            var commandSlot: Entity? = null
-            var commandAtEyeLevel: Boolean? = null
-            fun placeHead(id: Int, local: Vector3, scaleBy: Float = 1f) {
-                if (id in placed) return
-                attachments.entity(id)?.let { panel ->
+            fun placeHead(id: Int, local: Vector3, scaleBy: Float = 1f): Entity? {
+                if (id in placed) return null
+                return attachments.entity(id)?.let { panel ->
                     val slot = Entity().apply {
                         components.get(TransformComponent::class.java)?.apply {
                             setPosition(local)
@@ -242,34 +237,24 @@ fun BattleStageContent(navigation: GameNavigationState = GameNavigationState) {
                         addChild(panel)
                     }
                     hmdAnchor.addChild(slot)
-                    if (id == PANEL_COMMAND) commandSlot = slot
                     placed += id
+                    slot
                 }
             }
-            // 投球说明正对视线；回合指令仍使用偏下位置，留出战场视野。
+            var commandSlot: Entity? = null
+            var lastCommandPosition: Vector3? = null
+            // E01–E18 共用右下阅读区，中央始终留给投球和伙伴动作。
             fun bindPanels() {
-            placeHead(PANEL_COMMAND, Vector3(0f, -0.22f, -0.62f), 0.70f)
-            val atEyeLevel = controller.exitConfirmationVisible || controller.phase != GamePhase.BATTLE_TURN
-            commandSlot?.let { slot ->
-                if (commandAtEyeLevel != atEyeLevel) {
-                    slot.components.get(TransformComponent::class.java)?.apply {
-                        setPosition(if (atEyeLevel) Vector3(0f, 0.02f, -0.85f) else Vector3(0f, -0.22f, -0.62f))
-                    }
-                    commandAtEyeLevel = atEyeLevel
-                }
+            val position = commandPosition
+            if (position != lastCommandPosition) {
+                // 通知、投球、施法和离场共用原附件，返回选招时恢复原位置。
+                val attached = commandSlot
+                if (attached == null) commandSlot = placeHead(PANEL_COMMAND, position, .50f)
+                else attached.components.get(TransformComponent::class.java)?.setPosition(position)
+                if (commandSlot != null) lastCommandPosition = position
             }
-            // 常驻小信息条：只显示伙伴名字/HP/能量，尽量不挡擂台。
-            placeHead(PANEL_STATUS, Vector3(0f, -0.30f, -0.60f), 0.50f)
-            placeHead(PANEL_RESULT, Vector3(0f, 0.04f, -0.85f))
-            // 左手张开时的完整指令面板：跟随左掌，朝向跟随头显。
-            if (PANEL_LEFT !in placed) attachments.entity(PANEL_LEFT)?.let { panel ->
-                val slot = Entity().apply {
-                    components.get(TransformComponent::class.java)?.scaleBy(0.72f)
-                    addChild(panel)
-                }
-                leftAnchor.addChild(slot)
-                placed += PANEL_LEFT
-            }
+            placeHead(PANEL_STATUS, Vector3(.237f, -.319f, -.71f), .50f)
+            placeHead(PANEL_RESULT, Vector3(.300f, -.332f, -.78f), .60f)
             if (PANEL_ENEMY !in placed) attachments.entity(PANEL_ENEMY)?.let { panel ->
                 val slot = Entity().apply {
                     components.get(TransformComponent::class.java)?.scaleBy(3.0f)

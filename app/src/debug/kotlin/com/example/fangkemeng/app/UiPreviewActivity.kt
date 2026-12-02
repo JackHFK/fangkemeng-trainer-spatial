@@ -20,12 +20,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.example.fangkemeng.battle.BattleCommandPanel
 import com.example.fangkemeng.battle.BattleController
-import com.example.fangkemeng.model.BattleSessionConfig
 import com.example.fangkemeng.model.CampaignFlow
 import com.example.fangkemeng.model.PlayerProfile
 import com.example.fangkemeng.model.PlayerState
-import com.example.fangkemeng.model.SceneCatalog
-import com.pico.spatial.ui.design.PicoTheme
+import com.example.fangkemeng.model.SaveEntry
+import com.example.fangkemeng.ui.FangkemengTheme
 
 /** 调试构建专用：复用正式组件核对首页、准备页及退出确认。 */
 class UiPreviewActivity : ComponentActivity() {
@@ -33,7 +32,7 @@ class UiPreviewActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val screen = intent.getStringExtra("screen") ?: "home"
         setContent {
-            PicoTheme {
+            FangkemengTheme {
                 BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val scale = minOf(maxWidth.value / 1000, maxHeight.value / 800)
                     val configuration = android.content.res.Configuration(LocalConfiguration.current).apply {
@@ -47,9 +46,6 @@ class UiPreviewActivity : ComponentActivity() {
                                 val controller = remember {
                                     val profile = PlayerState.profile
                                     if (!profile.run.active) CampaignFlow.beginRun(profile)
-                                    val node = requireNotNull(profile.run.currentNode)
-                                    BattleSessionConfig.currentNode = node
-                                    BattleSessionConfig.selectedStage = SceneCatalog.stageFor(node.arena)
                                     BattleController()
                                 }
                                 BattleCommandPanel(controller,
@@ -63,7 +59,6 @@ class UiPreviewActivity : ComponentActivity() {
                                     onReturnToMap = { finish() })
                             } else {
                                 val profile = remember { PlayerProfile() }
-                                var focused by remember { mutableStateOf(0) }
                                 LaunchedEffect(screen) {
                                     GameNavigationState.showDestination(when (screen) {
                                         "prepare" -> HomeDestination.Preparation(PreparationPurpose.START_CHALLENGE)
@@ -73,13 +68,15 @@ class UiPreviewActivity : ComponentActivity() {
                                             HomeDestination.Route
                                         }
                                         "result" -> HomeDestination.RunResult(RunResultReason.ABANDONED)
+                                        "title", "title-saved" -> HomeDestination.Title
                                         else -> HomeDestination.Camp
                                     })
                                 }
-                                HomeContent(profile, focusedSlot = focused,
-                                    onFocusSlot = { focused = it },
-                                    onConfirmPreparation = { _, _, _ -> },
-                                    onEnterBattle = {})
+                                HomeContent(profile,
+                                    entry = if (screen == "title-saved") SaveEntry.Existing(profile, false) else SaveEntry.Empty,
+                                    onEnter = { GameNavigationState.showDestination(HomeDestination.Camp); true },
+                                    onConfirmPreparation = { _, _, _ -> null },
+                                    onEnterBattle = { RouteEntryResult.Ignored })
                             }
                         }
                     }

@@ -140,14 +140,14 @@ internal class SkillLayerMesh(private val parent: Entity,private val name: Strin
     }
     private val rigidMeshes=mutableMapOf<String,MeshResource>()
     private val slots=mutableMapOf<String,MutableList<Slot>>()
-    private val warmCounts=SkillVfx.recipes.associateWith { recipe ->
+    private val warmCounts=SkillVfx.recipes.map(SpatialSkillArt::apply).associateWith { recipe ->
         val counts=mutableMapOf<String,Int>()
         fun add(key: String,n: Int) { counts[key]=counts.getOrDefault(key,0)+n }
         recipe.layers.forEach { layer ->
             when(layer.kind) {
                 "particles"->when(layer.shape) {
                     "leaf","feather"->Unit
-                    "wood"->add("box",layer.count)
+                    "wood","block","stone-block"->add("box",layer.count)
                     "rock","seed"->add(layer.shape,layer.count)
                     else->add("point:${if(layer.shape=="drop") "drop" else if(layer.shape=="spark") "spark" else "glow"}",layer.count)
                 }

@@ -6,13 +6,15 @@ import kotlin.math.*
 /** Direct port of the approved effects.js geometry and particle equations. */
 internal class SkillLayerRenderer(
     private val s: SkillRecipe,private val frame: SkillCastFrame,
-    private val player: SkillCreaturePose?,private val origin: P,
-    private val sockets: Map<String,P>?=null,
+    private val player: SkillCreaturePose?,private val baseOrigin: P,
+    private val sockets: Map<String,P>?=null, private val missed:Boolean=false,
 ) {
     var viewer=v(0,1.6,3)
-    private val targetX=frame.targetX
-    private val target=v(targetX,.42,0)
-    private val colors=when(s.element) {
+    private var origin=baseOrigin
+    private val chest=sockets?.get("target")?:v(frame.targetX,.42,0)
+    private val target=if(missed) chest+v(-.20,.035,.59) else chest
+    private val targetX=target.x
+    private val colors=SpatialSkillArt.palette(s.key) ?: when(s.element) {
         Element.GRASS->listOf("#e9ffc0","#74db66","#2b7242")
         Element.WATER->listOf("#e7ffff","#49c8ee","#1763b4")
         Element.FIRE->listOf("#fff3ae","#ff9e36","#da3926")
@@ -21,10 +23,10 @@ internal class SkillLayerRenderer(
         Element.NORMAL->listOf("#fffaed","#d8d9d8","#87969c")
     }.map(::tint)
     private fun body(t: Double) = rootPose(s,t,targetX)
-    private fun socket(name: String) = sockets?.get(name)?:player?.socket(name)?:origin
+    private fun socket(name: String) = sockets?.get(name)?:player?.socket(name)?:baseOrigin
     private fun anchor(l: SkillLayer,t: Double): P = when(l.anchor) {
         "target"->target
-        "body"->body(t).let { v(it.x,.32+it.y,0) }
+        "body"->sockets?.get("body")?:body(t).let { v(it.x,.32+it.y,0) }
         else->socket(l.socket)
     }
     private fun travel(l: SkillLayer,u: Double,offset: Double=0.0): P {
@@ -115,11 +117,11 @@ internal class SkillLayerRenderer(
                     c=tint(when(s.element) { Element.FIRE->"#938681";Element.WATER->"#b5d4d5";else->"#b9ad99" });size=.08+v0*.08
                 }
             }
-            if(l.shape in setOf("rock","wood","seed","leaf","feather")) {
+            if(l.shape in setOf("rock","wood","seed","leaf","feather","block","stone-block")) {
                 if(l.shape=="leaf"||l.shape=="feather") d.leaf(p,.055+v0*.04,if(l.shape=="feather") tint("#e5e4d9") else colors[1],a0+t*2,.9)
                 else {
-                    val geo=when(l.shape) { "wood"->"box";"seed"->"seed";else->"rock" }
-                    val col=tint(when(l.shape) { "wood"->"#ae7950";"seed"->"#b69b65";else->"#a2947f" })
+                    val geo=when(l.shape) { "wood","block","stone-block"->"box";"seed"->"seed";else->"rock" }
+                    val col=if(l.shape=="block"||l.shape=="stone-block") c else tint(when(l.shape) { "wood"->"#ae7950";"seed"->"#b69b65";else->"#a2947f" })
                     val radius=.018+v0*.035
                     d.ball(p,radius,col,fade*.92,geo,if(l.shape=="wood") v(.045,.014,.018) else v(radius,radius,radius),v(t*2+a0,t+a0,t*1.5))
                 }
@@ -132,6 +134,11 @@ internal class SkillLayerRenderer(
         }
     }
     fun render(l: SkillLayer,t: Double,d: SkillDrawing) {
+        origin=when(l.kind) {
+            "leaves","seeds","vines"->if(s.element==Element.GRASS) socket("bud") else socket(l.socket)
+            "wind"->mix(socket("wingL"),socket("wingR"),.5)
+            else->socket(l.socket)
+        }
         // 同一套方程分别输出逐帧刚性变换和后台变形网格，互不等待。
         val particleRigid=l.kind=="particles"&&l.shape!="leaf"&&l.shape!="feather"
         val hasRigid=particleRigid||l.kind in rigidKinds
@@ -166,7 +173,7 @@ internal class SkillLayerRenderer(
             }
             "ribbon"->repeat(l.count) { k ->
                 val pts=List(49) { i ->
-                    val bt=t-(1-i/48.0)*(if(l.mode=="claw") .14 else .25)
+                    val bt=t-(1-i/48.0)*(if(l.mode=="claw") .14 else .25)*(l.trail/.64)
                     val q=clamp((bt-s.cast)/(s.hit-s.cast))
                     when(l.mode) {
                         "body"->body(bt).let { v(it.x,it.y+.32+(k-(l.count-1)/2.0)*l.radius,.05) }
@@ -202,6 +209,7 @@ internal class SkillLayerRenderer(
                     val x=sin(a)*l.radius;val y=(cos(a)-.5)*l.radius
                     center+v(x*cos(angle)-y*sin(angle),x*sin(angle)+y*cos(angle)+(k-(l.count-1)/2.0)*.1,.09)
                 }
+                if(l.kind=="wind") d.strip(pts,l.width*1.35,dark,out*.82)
                 d.strip(pts,l.width,color,out);d.strip(pts,l.width*.27,bright,out)
             }
             "hammer"-> {
@@ -242,7 +250,12 @@ internal class SkillLayerRenderer(
                 if(l.mode=="low") b=v(b.x,.18,b.z)
                 val aperture=when(l.mode) { "screech"->.48;"howl"->1.3;else->1.1 };val depth=.28/tan(aperture*.5)
                 d.surface(40,8,{ a,vv -> val theta=a*TAU;val rr=r*(.72+.28*vv);b+v(-r*depth*(1-vv),sin(theta)*rr*.68,cos(theta)*rr) },{ _,vv,_->color.lerp(bright,vv*.5) },.17*(1-clamp(u-.8)))
-                d.arc(b,r*.82,min(.025,l.width*.45),bright,.48*(1-clamp(u-.8)),"yz",-aperture,aperture)
+                val ring=List(33) { j ->
+                    val a=j/32.0*TAU
+                    b+v(cos(a)*r*.38,sin(a)*r*.63,cos(a)*r*.80)
+                }
+                d.tube(ring,l.width*.45,dark,.65*(1-clamp(u-.8)),4,1.0)
+                d.tube(ring,l.width*.22,bright,.86*(1-clamp(u-.8)),4,1.0)
                 d.arc(b+v(-r*depth,0,0),r*.72,l.width*.18,color,.35*(1-clamp(u-.8)),"yz")
             }
             "bubbles"->repeat(l.count) { k ->
@@ -268,14 +281,19 @@ internal class SkillLayerRenderer(
                 d.tube(List(49) { i->wave(l,t,.69,i/48.0) },.018,tint("#e4ffff"),.8*out,5,1.0)
             }
             "jet","helix"-> {
-                val front=ease(l.ease,(t-s.cast)/(s.hit-s.cast));val tail=ease("easeOutQuad",(t-(s.hit+.5))/(l.end-s.hit-.5))
-                val length=max(.01,front-tail)*(targetX-origin.x);val a=origin+v(tail*(targetX-origin.x),0,0)
+                val front=clamp((t-s.cast)/(s.hit-s.cast)*1.48);val tail=ease("easeOutQuad",(t-(s.hit+.5))/(l.end-s.hit-.5))
+                val end=mix(origin,target,max(tail+.01,front));val a=mix(origin,target,tail)
                 if(l.kind=="jet") {
-                    d.surface(48,12,{ u,vv->a+v(u*length,cos(vv*TAU)*l.radius*(.7+.3*u)*(1+.08*sin(u*30-t*20)),sin(vv*TAU)*l.radius*(.7+.3*u)) },{ _,_,_->color },.52)
-                    d.tube(listOf(a,a+v(length,0,0)),l.radius*.5,bright,.88,12,1.0)
+                    val r=l.radius*.28  // 网页的径向数据与角色共用世界单位，不随两目标间的距离放大。
+                    d.tube(listOf(a,end),r,dark,.45*out,8,1.0)
+                    d.tube(listOf(a,end),r*.64,bright,.94*out,8,.9)
                 } else repeat(l.count) { k ->
-                    val pts=List(97) { i->val u=i/96.0;val theta=u*TAU*l.turns-t*TAU*1.8+k*PI;val r=l.radius*(if(k==0) .84 else 1.28);a+v(u*length,cos(theta)*r,sin(theta)*r) }
-                    d.strip(pts,l.width,if(k==0) bright else color,.68*out)
+                    val pts=List(65) { i ->
+                        val u=i/64.0;val theta=(u*l.turns-t*2.6+k.toDouble()/l.count)*TAU
+                        val r=l.radius*.28*.69*sin(u*PI)*(.72+.28*sin(theta*.47))
+                        mix(a,end,u)+v(0,sin(theta)*r+.028*sin(u*PI),cos(theta)*r)
+                    }
+                    d.tube(pts,l.width*.28*1.31,if(k==0) bright else color,.86*out,6,.85)
                 }
             }
             "vortex"-> {
@@ -323,15 +341,15 @@ internal class SkillLayerRenderer(
                     };return
                 }
                 val front=ease(l.ease,(t-s.cast)/(s.hit-s.cast));val tail=clamp((t-s.hit-.35)/(l.end-s.hit-.35))
-                val len=(targetX-origin.x)*max(.01,front-tail);val a=origin+v((targetX-origin.x)*tail,0,0)
+                val end=mix(origin,target,max(tail+.01,front));val a=mix(origin,target,tail)
                 repeat(l.count) { k ->
                     val angle=k.toDouble()*TAU/l.count;val length=if(k==0) 1.0 else .82+.16*sin(t*9+k).pow(2)
                     d.surface(48,12,{ u,vv ->
                         val theta=angle+(vv-.5)*TAU/l.count*1.25;val r=l.radius*max(0.0,sin(PI*u)).pow(.65)*(.25+.75*u)*(1+.25*sin(u*24-t*16+k))
-                        a+v(u*len*length,cos(theta)*r+sin(u*10-t*11+k)*u*.035,sin(theta)*r)
+                        mix(a,end,u*length)+v(0,cos(theta)*r+sin(u*10-t*11+k)*u*.035,sin(theta)*r)
                     },{ u,vv,_->heatColor(clamp(u*.9+vv*.1)) },.62*(1-tail))
                 }
-                d.tube(List(49) { i->a+v(i/48.0*len*.72,sin(i/48.0*12-t*9)*.018*i/48.0,0) },.04,tint("#fff7c8"),.8*(1-tail),8,.1)
+                d.tube(List(49) { i->mix(a,end,i/48.0*.72)+v(0,sin(i/48.0*12-t*9)*.018*i/48.0,0) },.04,bright,.8*(1-tail),8,.1)
             }
             "bolt"-> {
                 val keyframe=floor(t/.05).toInt();val front=ease(l.ease,(t-s.cast)/(s.hit-s.cast))

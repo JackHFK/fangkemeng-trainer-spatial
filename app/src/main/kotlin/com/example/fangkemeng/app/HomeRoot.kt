@@ -1,175 +1,197 @@
 package com.example.fangkemeng.app
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.fangkemeng.model.*
-import com.example.fangkemeng.ui.PokeColors
-import com.pico.spatial.ui.design.PicoTheme
-import com.pico.spatial.ui.design.Text
+import com.example.fangkemeng.ui.FangkemengTheme
+import com.example.fangkemeng.ui.art.*
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.containers.StageStyle
 import kotlinx.coroutines.launch
-import kotlin.math.hypot
 
 /** 营地、准备、路线和结算共用主窗口；只有路线的显式入口打开 Stage。 */
 @Composable
-fun HomeRoot(navigation: GameNavigationState = GameNavigationState) {
+internal fun HomeRoot(navigation: GameNavigationState = GameNavigationState) {
     val navigator = LocalSpatialNavigator.current
     val scope = rememberCoroutineScope()
     val profile = PlayerState.profile
     val revision = PlayerState.revision
-    var focused by remember { mutableStateOf(0) }
-    PicoTheme {
+    var feedback by remember(navigation.destination) { mutableStateOf<String?>(null) }
+    var openingBattle by remember { mutableStateOf(false) }
+    var retreatOffer by remember { mutableStateOf<RetreatOffer?>(null) }
+    var retreatError by remember(retreatOffer) { mutableStateOf<String?>(null) }
+    LaunchedEffect(navigation.destination) {
+        if (navigation.destination != HomeDestination.Camp) retreatOffer = null
+    }
+    fun arriveAtCamp() {
+        navigation.showDestination(HomeDestination.Camp)
+    }
+    FangkemengTheme {
         HomeContent(
-            profile = profile, stateRevision = revision, navigation = navigation, focusedSlot = focused,
-            onFocusSlot = { focused = it },
-            onConfirmPreparation = { party, loadouts, purpose ->
-                if (profile.commitPreparation(party, loadouts)) {
-                    focused = 0
-                    if (purpose == PreparationPurpose.START_CHALLENGE) {
-                        if (profile.run.completed) profile.startNewRun()
-                        if (CampaignFlow.beginRun(profile)) {
-                            PlayerState.persist()
-                            navigation.showDestination(HomeDestination.Route)
-                        }
-                    } else {
-                        PlayerState.persist()
-                        navigation.showDestination(HomeDestination.Camp)
-                    }
+            profile = profile, stateRevision = revision, navigation = navigation,
+            entry = PlayerState.entry,
+            onEnter = { create ->
+                (navigation.destination == HomeDestination.Title && PlayerState.enter(create)).also {
+                    if (it) arriveAtCamp()
                 }
+            },
+            onRetryEntry = PlayerState::reload,
+            onStart = { runId ->
+                (navigation.destination == HomeDestination.Title && PlayerState.startChallenge(runId)).also {
+                    if (it) arriveAtCamp()
+                }
+            },
+            onOpenGrowth = {
+                (navigation.destination == HomeDestination.Title &&
+                    PlayerState.enter(create = PlayerState.entry == SaveEntry.Empty)).also {
+                    if (it) navigation.showDestination(HomeDestination.Growth)
+                }
+            },
+            feedback = feedback,
+            onChallenge = {
+                when {
+                    profile.run.active -> navigation.showDestination(HomeDestination.Route)
+                    PreparationDraft.validationIssue(profile, profile.party, profile.loadouts) != null ->
+                        navigation.showDestination(HomeDestination.Preparation(PreparationPurpose.START_CHALLENGE))
+                    PlayerState.transact {
+                        if (it.run.completed) it.startNewRun()
+                        CampaignFlow.beginRun(it)
+                    } -> navigation.showDestination(HomeDestination.Route)
+                    else -> feedback = "挑战未保存，请重试。"
+                }
+            },
+            onConfirmPreparation = { party, loadouts, purpose ->
+                // 返回营地之后，旧手册的确认动作不再能写档。
+                if ((navigation.destination as? HomeDestination.Preparation)?.purpose == purpose &&
+                    PlayerState.transact { it.commitPreparation(party, loadouts) }) PlayerState.profile else null
             },
             onEnterBattle = { node ->
                 val run = profile.run
-                if (run.active && run.pendingRewardNode == null &&
-                    (run.selectedNode == node.index || CampaignFlow.selectNextNode(profile, run.id, node.index))) {
-                    PlayerState.persist()
-                    BattleSessionConfig.currentNode = node
-                    BattleSessionConfig.selectedStage = SceneCatalog.stageFor(node.arena)
-                    scope.launch {
-                        navigator.openStage(id = BATTLE_STAGE_ID, style = StageStyle.Mixed)
-                    }
-                }
-            },
-            onClaimReward = { choice, replace ->
-                val run = profile.run
-                run.pendingRewardNode?.let { node ->
-                    if (CampaignFlow.pickReward(profile, run.id, node, choice.id, replace)) {
-                        PlayerState.persist()
-                        if (profile.run.phase == RunPhase.WON) {
-                            navigation.showDestination(HomeDestination.RunResult(RunResultReason.CLEARED))
+                if (openingBattle || !run.active || run.pendingRewardNode != null) {
+                    RouteEntryResult.Ignored
+                } else {
+                    val accepted = PlayerState.profile.run.let { latest ->
+                        latest.id == run.id && latest.active && latest.pendingRewardNode == null &&
+                            latest.currentNode == node
+                    } || PlayerState.transact { CampaignFlow.selectNextNode(it, run.id, node.index) }
+                    if (accepted) {
+                        openingBattle = true
+                        scope.launch {
+                            try {
+                                navigator.openStage(id = BATTLE_STAGE_ID, style = StageStyle.Mixed)
+                            } finally {
+                                openingBattle = false
+                            }
                         }
+                        RouteEntryResult.Opening
+                    } else {
+                        RouteEntryResult.Rejected
                     }
                 }
             },
-            onConfirmAbandon = {
-                if (CampaignFlow.loseRun(profile, profile.run.id)) {
-                    PlayerState.persist()
-                    navigation.showDestination(HomeDestination.RunResult(RunResultReason.ABANDONED))
+            onClaimReward = { runId, node, choice, replace ->
+                val claimed = navigation.destination == HomeDestination.Route &&
+                    PlayerState.transact { CampaignFlow.pickReward(it, runId, node, choice, replace) }
+                if (claimed && PlayerState.profile.run.phase == RunPhase.WON) {
+                    navigation.showDestination(HomeDestination.RunResult(RunResultReason.CLEARED))
+                }
+                claimed
+            },
+            onTrain = { id, level -> navigation.destination == HomeDestination.Growth &&
+                PlayerState.transact { CampaignFlow.trainPartner(it, id, level) } },
+            onRecruit = { entry -> navigation.destination == HomeDestination.Growth &&
+                PlayerState.transact { CampaignFlow.recruitPartner(it, entry.id) } },
+            onPurchaseSupply = { entry ->
+                PlayerState.transact { CampaignFlow.purchaseSupply(it, profile.run.id, entry.id) }
+            },
+            onAbandon = {
+                if (retreatOffer == null && navigation.destination == HomeDestination.Camp) {
+                    retreatOffer = CampaignFlow.quoteRetreat(PlayerState.profile.run)
+                    feedback = if (retreatOffer == null) "无法获取本局报价，请重试。" else null
                 }
             },
-            onTrain = { id, level -> if (CampaignFlow.trainPartner(profile, id, level)) PlayerState.persist() },
-            onRecruit = { entry -> if (CampaignFlow.recruitPartner(profile, entry.id)) PlayerState.persist() },
-            onPurchaseSupply = { entry ->
-                if (CampaignFlow.purchaseSupply(profile, profile.run.id, entry.id)) PlayerState.persist()
+            campOverlay = {
+                RetreatSheet(retreatOffer, retreatError, onCancel = { retreatOffer = null },
+                    onConfirm = confirm@{ offer ->
+                        // 旧控件回调可能在关窗后到达，不允许它处理下一张报价。
+                        if (retreatOffer !== offer || navigation.destination != HomeDestination.Camp) return@confirm
+                        if (PlayerState.transact { CampaignFlow.abandonRun(it, offer) }) {
+                            retreatOffer = null
+                            navigation.showDestination(HomeDestination.RunResult(RunResultReason.ABANDONED))
+                        } else if (CampaignFlow.quoteRetreat(PlayerState.profile.run) != offer) {
+                            retreatOffer = null
+                            feedback = "本局金币已变化，请重新查看报价。"
+                        } else {
+                            retreatError = "未保存，挑战仍保留。请重试。"
+                        }
+                    })
             },
-            partner = { mod, active, id -> PartnerPreviewView(id, active, mod) },
         )
     }
 }
 
 /** 普通截图宿主复用这份原生布局。 */
 @Composable
-fun HomeContent(
+internal fun HomeContent(
     profile: PlayerProfile,
     stateRevision: Int = 0,
     navigation: GameNavigationState = GameNavigationState,
-    focusedSlot: Int,
-    onFocusSlot: (Int) -> Unit,
-    onConfirmPreparation: (List<CreatureId>, Map<CreatureId, List<String>>, PreparationPurpose) -> Unit,
-    onEnterBattle: (MapNode) -> Unit,
-    onClaimReward: (RewardChoice, String?) -> Unit = { _, _ -> },
-    onConfirmAbandon: () -> Unit = {},
-    onTrain: (CreatureId, Int) -> Unit = { _, _ -> },
-    onRecruit: (ShopEntry) -> Unit = {},
-    onPurchaseSupply: (ShopEntry) -> Unit = {},
-    partner: @Composable (Modifier, Boolean, CreatureId) -> Unit = { _, _, _ -> },
+    onConfirmPreparation: (List<CreatureId>, Map<CreatureId, List<String>>, PreparationPurpose) -> PlayerProfile?,
+    onEnterBattle: (MapNode) -> RouteEntryResult,
+    onClaimReward: (String, Int, String, String?) -> Boolean = { _, _, _, _ -> false },
+    entry: SaveEntry = SaveEntry.Empty,
+    onEnter: (Boolean) -> Boolean = { false },
+    onRetryEntry: () -> Unit = {},
+    onStart: (String?) -> Boolean = { false },
+    onOpenGrowth: () -> Boolean = { false },
+    onChallenge: () -> Unit = {},
+    feedback: String? = null,
+    onTrain: (CreatureId, Int) -> Boolean = { _, _ -> false },
+    onRecruit: (ShopEntry) -> Boolean = { false },
+    onPurchaseSupply: (ShopEntry) -> Boolean = { false },
+    onAbandon: (() -> Unit)? = null,
+    campOverlay: @Composable () -> Unit = {},
 ) {
-    when (val destination = navigation.destination) {
-        HomeDestination.Camp -> CampHomeContent(profile, stateRevision, focusedSlot, onFocusSlot,
-            onChallenge = {
-                navigation.showDestination(if (profile.run.active) HomeDestination.Route else
-                    HomeDestination.Preparation(PreparationPurpose.START_CHALLENGE))
-            },
+    val destination = navigation.destination
+    val pages: @Composable () -> Unit = {
+    ReviewScreens(destination) { shown -> when (shown) {
+        HomeDestination.Title -> TitleContent(entry, onEnter, onRetryEntry, onStart, onOpenGrowth)
+        HomeDestination.Growth -> GrowthContent(profile, stateRevision, onTrain, onRecruit,
+            onClose = { navigation.showDestination(HomeDestination.Title) })
+        HomeDestination.Camp -> CampHomeContent(profile, stateRevision,
+            onChallenge = onChallenge,
             onManage = { navigation.showDestination(HomeDestination.Preparation(PreparationPurpose.MANAGE_PARTNERS)) },
-            partner = partner)
-        is HomeDestination.Preparation -> PreparationContent(profile, stateRevision, destination.purpose,
-            onConfirm = onConfirmPreparation, onTrain = onTrain, onRecruit = onRecruit,
-            onReturnToCamp = { navigation.showDestination(HomeDestination.Camp) }, partner = partner)
-        HomeDestination.Route -> JourneyHomeContent(profile, stateRevision, onEnterBattle,
-            onClaimReward, onConfirmAbandon, onPurchaseSupply,
+            onReturnToTitle = { navigation.showDestination(HomeDestination.Title) }, feedback = feedback,
+            onAbandon = onAbandon, overlay = campOverlay)
+        is HomeDestination.Preparation -> PreparationContent(profile, stateRevision, shown.purpose,
+            onConfirm = onConfirmPreparation,
             onReturnToCamp = { navigation.showDestination(HomeDestination.Camp) })
-        is HomeDestination.RunResult -> RunResultContent(profile, destination.reason) {
+        HomeDestination.Route -> JourneyHomeContent(profile, stateRevision, onEnterBattle,
+            onClaimReward, onPurchaseSupply,
+            onReturnToCamp = { navigation.showDestination(HomeDestination.Camp) })
+        is HomeDestination.RunResult -> RunResultContent(profile, shown.reason) {
             navigation.showDestination(HomeDestination.Camp)
         }
+    } }
     }
-}
-
-@Composable
-internal fun CampPage(title: String, goldLabel: String, gold: Int, content: @Composable ColumnScope.() -> Unit) {
-    // design-style: opaque-root — 保留已批准的红金纸面主窗口，Manifest 已关闭系统底材质。
-    // design-style: design-surface home-window-surface
-    Box(Modifier.fillMaxSize().background(com.example.fangkemeng.ui.PokeColors.Paper)) {
-        PosterBackdrop()
-        Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 24.dp)) {
-            Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                com.example.fangkemeng.ui.PokeballMark(32.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(title, color = PokeColors.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                Text("$goldLabel $gold", color = PokeColors.BrandRed, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(20.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-internal fun PosterBackdrop() {
-    Canvas(Modifier.fillMaxSize()) {
-        val cx = size.width * .97f
-        val cy = size.height * .05f
-        val radius = 210.dp.toPx()
-        for (row in 0..18) for (col in 0..18) {
-            val x = cx - col * 11.dp.toPx()
-            val y = cy + row * 11.dp.toPx()
-            val distance = hypot(x - cx, y - cy)
-            if (distance < radius) drawCircle(PokeColors.Ink.copy(alpha = .13f * (1f - distance / radius)), 1.4f, Offset(x, y))
-        }
-    }
+    // 普通导航始终保留同一个场景宿主，附件内容变化不重新生成环境。
+    LanternSceneView(
+        Modifier.fillMaxSize(),
+        party = if (destination == HomeDestination.Title || destination == HomeDestination.Growth) profile.party
+            else profile.battleSquad.party,
+        page = when (destination) {
+            HomeDestination.Title -> LanternPage.TITLE
+            HomeDestination.Camp -> LanternPage.CAMP
+            HomeDestination.Route -> LanternPage.ROUTE
+            is HomeDestination.Preparation, HomeDestination.Growth -> LanternPage.BOOK
+            else -> LanternPage.HIDDEN
+        },
+        overlay = pages,
+    )
 }
 
 @Composable
 internal fun HelpSheet(onClose: () -> Unit) {
-    SheetFrame("玩法", width = 640.dp, onClose = onClose, closeLabel = "知道了") {
-        val lines = listOf(
-            "投球与施法" to "右手握拳抓球，挥手松开投出；张开左手选招，挥右手蓄力，握拳释放。",
-            "对战" to "属性克制决定伤害；每回合回复 2 能量，强化蓄力多耗 1 点。换人、道具、援助各占一回合，倒下后换人免费。",
-            "伙伴" to "带 1–3 位伙伴，每位选满 3 招。伸手为猫充能，充满可治疗。",
-            "营地" to "开局前招募、训练和编队。新伙伴按第三高等级招募，训练最高 20 级。",
-            "旅程" to "7 层分支战斗，生命与遗物跨战保留，能量每战恢复。中途用本局金币补给，全队倒下结束，剩余金币带回营地。",
-        )
-        lines.forEach { (title, body) ->
-            Text(title, color = PokeColors.TextHi, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text(body, color = PokeColors.TextHi, fontSize = 16.sp, lineHeight = 24.sp, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
-        }
-    }
+    ReviewFrame { TitleGuide(onClose) }
 }

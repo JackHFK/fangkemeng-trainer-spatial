@@ -94,7 +94,16 @@ data class SavedBattle(
     val turn: Int,
     val enemyHasSwitched: Boolean,
     val companionEnergy: Float = 0f,
+    val reserves: Map<CreatureId, MonBattleState> = emptyMap(),
 ) {
+    /** Rebuild slot indices by identity. / 依伙伴身份重排，续战时保留当前上场者与回合。 */
+    internal fun withLineup(old: List<CreatureId>, next: List<CreatureId>, hp: Map<CreatureId, Int>): SavedBattle {
+        val states = reserves + old.zip(player)
+        val slots = next.map { id -> states[id] ?: MonBattleState(hp.getValue(id), 0, null) }
+        val active = next.indexOf(old.getOrNull(playerActive)).takeIf { it >= 0 && slots[it].hp > 0 }
+            ?: slots.indexOfFirst { it.hp > 0 }.coerceAtLeast(0)
+        return copy(player = slots, playerActive = active, reserves = states - next.toSet())
+    }
     companion object {
         fun capture(state: BattleState, turn: Int, switched: Boolean, companionEnergy: Float = 0f) = SavedBattle(
             state.playerTeam.map { MonBattleState(it.hp, it.energy, it.status) },
@@ -104,7 +113,8 @@ data class SavedBattle(
 }
 
 fun RunState.newBattle(profile: PlayerProfile, node: MapNode): BattleState {
-    val player = DemoData.newPlayerTeam(profile.party, profile.levels, profile.loadouts, relicSet)
+    val lineup = squad ?: RunSquad.freeze(profile)
+    val player = DemoData.newPlayerTeam(lineup.party, lineup.levels, lineup.loadouts, relicSet)
     player.forEach { it.hp = requireNotNull(hp[it.species.creatureId]) }
     val state = BattleState(player, CampaignMap.enemyTeam(node), relics = relicSet, layer = node.depth,
         elite = node.type != NodeType.BATTLE, playerActive = player.indexOfFirst { !it.isFainted }.coerceAtLeast(0))

@@ -117,6 +117,8 @@ class HandGestureDetector {
 
     fun stablePose(side: HandSide): HandPose = state(side).stablePose
 
+    internal fun rawPose(side: HandSide): HandPose = state(side).rawPose
+
     fun wristPosition(side: HandSide): Vector3? = state(side).wrist
 
     /** 掌心位置（速度参考）。不可见时为 null。 */
@@ -187,5 +189,40 @@ class HandGestureDetector {
 
         /** 投掷触发的最小掌心速度（米/秒）。 */
         const val THROW_SPEED_THRESHOLD = 1.0f
+    }
+}
+
+internal class ThrowRelease {
+    enum class Action { NONE, HOLD, RELEASE, THROW }
+
+    private var holding = false
+    private var releaseSpeed = 0f
+
+    fun reset() {
+        holding = false
+        releaseSpeed = 0f
+    }
+
+    fun update(stablePose: HandPose, rawPose: HandPose, speed: Float): Action {
+        if (rawPose == HandPose.UNKNOWN) {
+            val action = if (holding) Action.RELEASE else Action.NONE
+            reset()
+            return action
+        }
+        if (rawPose == HandPose.FIST) {
+            releaseSpeed = 0f
+            if (stablePose == HandPose.FIST) holding = true
+        }
+        if (!holding) return Action.NONE
+        if (rawPose == HandPose.OPEN) {
+            // 松开的速度可能先于稳定张掌出现；只计当前连续张掌的样本。
+            releaseSpeed = maxOf(releaseSpeed, speed)
+            if (stablePose == HandPose.OPEN) {
+                val action = if (releaseSpeed >= HandGestureDetector.THROW_SPEED_THRESHOLD) Action.THROW else Action.RELEASE
+                reset()
+                return action
+            }
+        }
+        return Action.HOLD
     }
 }

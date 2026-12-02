@@ -2,6 +2,7 @@ package com.example.fangkemeng.app
 
 import android.app.Application
 import com.example.fangkemeng.battle.SkillPrimitives
+import com.example.fangkemeng.battle.SpatialVoxelArt
 import com.example.fangkemeng.model.PlayerState
 import com.example.fangkemeng.model.SaveStore
 import com.pico.spatial.ui.foundation.dsl.launch
@@ -12,6 +13,7 @@ class FangkemengApp : Application() {
         super.onCreate()
         SaveStore.init(this)
         SkillPrimitives.init(this)
+        SpatialVoxelArt.init(this)
         // 必须先 init 再读取存档，否则 PlayerState 会拿到默认档案。
         PlayerState.reload()
         GameNavigationState.resetForLaunch()

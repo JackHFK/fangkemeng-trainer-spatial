@@ -8,8 +8,8 @@ import com.example.fangkemeng.input.GestureChargeTracker
 import com.example.fangkemeng.input.HandGestureDetector
 import com.example.fangkemeng.input.HandPose
 import com.example.fangkemeng.input.HandSide
+import com.example.fangkemeng.input.ThrowRelease
 import com.example.fangkemeng.model.BattleEngine
-import com.example.fangkemeng.model.BattleSessionConfig
 import com.example.fangkemeng.model.BattleState
 import com.example.fangkemeng.model.CampaignMap
 import com.example.fangkemeng.model.CampaignFlow
@@ -21,6 +21,7 @@ import com.example.fangkemeng.model.ItemKind
 import com.example.fangkemeng.model.MapNode
 import com.example.fangkemeng.model.Move
 import com.example.fangkemeng.model.PlayerState
+import com.example.fangkemeng.model.PlayerProfile
 import com.example.fangkemeng.model.Fangkemeng
 import com.example.fangkemeng.model.Relic
 import com.example.fangkemeng.model.StatusEffect
@@ -72,6 +73,10 @@ class BattleController {
         private set
     var exitConfirmationVisible by mutableStateOf(false)
         private set
+    var exitSaveFailed by mutableStateOf(false)
+        private set
+    var resultSaveFailed by mutableStateOf(false)
+        private set
     /** 当前出战精灵已倒下，必须先换人才能继续。 */
     var forceSwitch by mutableStateOf(false)
         private set
@@ -95,7 +100,7 @@ class BattleController {
         private set
     var playerElement by mutableStateOf(Element.GRASS)
         private set
-    var enemyElement by mutableStateOf(Element.WATER)
+    var enemyCreatureId by mutableStateOf<CreatureId?>(null)
         private set
     var playerEnergy by mutableStateOf(0)
         private set
@@ -132,7 +137,7 @@ class BattleController {
         private set
 
     private var prevRightPose: HandPose = HandPose.UNKNOWN
-    private var ballArmed = false
+    private val throwRelease = ThrowRelease()
 
     // ─── 蓄力放招 ───
     var charging by mutableStateOf(false)
@@ -174,7 +179,9 @@ class BattleController {
     }
     private val sessionRunId = PlayerState.profile.run.id
     private var battleTurn = PlayerState.profile.run.battle?.turn ?: 0
-    val canReturnToMap: Boolean get() = !charging && !resolving && !enemyReplacing
+    val canReturnToMap: Boolean get() = phase != GamePhase.ARENA_IDLE && phase != GamePhase.RESULT && !charging && !resolving &&
+        !enemyReplacing && scene?.ballInFlight != true
+    private var opponentEntryElapsed: Float? = null
     private fun turnRandom() = Random(PlayerState.profile.run.seed xor currentNode.index * 7919 xor battleTurn * 104729)
     private var replacementTime = 0f
     var enemyReplacing by mutableStateOf(false)
@@ -191,8 +198,22 @@ class BattleController {
         dtSec: Float,
         rightJoints: Map<String, Vector3>?,
         leftJoints: Map<String, Vector3>?,
+        chargeAnchorOverride: ((Float) -> Vector3?)? = null,
     ) {
-        scene?.tick(dtSec)
+        val currentScene = scene
+        val entryElapsed = opponentEntryElapsed
+        if (phase == GamePhase.ARENA_IDLE && currentScene != null && entryElapsed != null) {
+            val elapsed = (entryElapsed + dtSec).coerceAtMost(OPPONENT_ENTRY_SECONDS)
+            val progress = elapsed / OPPONENT_ENTRY_SECONDS
+            currentScene.trainerEntryProgress = progress * progress * (3f - 2f * progress)
+            if (progress >= 1f) {
+                opponentEntryElapsed = null
+                phase = GamePhase.BATTLE_SETUP
+            } else {
+                opponentEntryElapsed = elapsed
+            }
+        }
+        currentScene?.tick(dtSec)
 
         val rightPose = gesture.update(HandSide.RIGHT, rightJoints, dtSec)
         val leftPose = gesture.update(HandSide.LEFT, leftJoints, dtSec)
@@ -213,11 +234,12 @@ class BattleController {
         rightMenuVisible = false
 
         if (phase == GamePhase.BATTLE_SETUP) {
-            handleThrow(rightPose, rightJoints != null)
+            handleThrow(rightPose)
         }
 
         if (charging) {
             val handPos = gesture.anchorPosition(HandSide.RIGHT) ?: gesture.palmPosition(HandSide.RIGHT)
+                ?: chargeAnchorOverride?.invoke(charge.elapsed)
             chargeProgress = charge.update(handPos, dtSec)
             val timeout = charge.elapsed >= GestureChargeTracker.MAX_WINDOW_SEC
             val fistRelease = rightPose == HandPose.FIST && prevRightPose != HandPose.FIST
@@ -240,24 +262,17 @@ class BattleController {
         prevRightPose = rightPose
     }
 
-    private fun handleThrow(rightPose: HandPose, rightVisible: Boolean) {
-        if (!rightVisible || scene?.ballInFlight == true) return
+    private fun handleThrow(rightPose: HandPose) {
+        val currentScene = scene ?: return
+        if (currentScene.ballInFlight) return
         val anchor = gesture.anchorPosition(HandSide.RIGHT)
-            ?: gesture.palmPosition(HandSide.RIGHT) ?: return
-
-        if (rightPose == HandPose.FIST) {
-            ballArmed = true
-        }
-        if (ballArmed) {
-            scene?.holdBallAt(anchor)
-        }
-        if (ballArmed) {
-            val vel = gesture.wristVelocity(HandSide.RIGHT)
-            val speed = gesture.speed(HandSide.RIGHT)
-            if (speed >= HandGestureDetector.THROW_SPEED_THRESHOLD) {
-                ballArmed = false
-                scene?.throwBall(anchor, vel)
-            }
+            ?: gesture.palmPosition(HandSide.RIGHT)
+        val rawPose = if (anchor == null) HandPose.UNKNOWN else gesture.rawPose(HandSide.RIGHT)
+        when (throwRelease.update(rightPose, rawPose, gesture.speed(HandSide.RIGHT))) {
+            ThrowRelease.Action.NONE -> Unit
+            ThrowRelease.Action.HOLD -> currentScene.holdBallAt(requireNotNull(anchor))
+            ThrowRelease.Action.RELEASE -> currentScene.releaseHeldBall()
+            ThrowRelease.Action.THROW -> currentScene.throwBall(requireNotNull(anchor))
         }
     }
 
@@ -269,19 +284,38 @@ class BattleController {
 
     fun cancelExitBattle() {
         exitConfirmationVisible = false
+        exitSaveFailed = false
     }
 
     fun confirmExitBattle(onExit: () -> Unit) {
         if (!exitConfirmationVisible || !canReturnToMap) return
-        exitConfirmationVisible = false
         onExit()
     }
 
-    /** 召唤当前节点的对手训练师，进入布置阶段（准备投球）。 */
+    fun saveForExit(): Boolean {
+        if (!canReturnToMap) return false
+        if (!ownsCurrentNode(PlayerState.profile)) {
+            exitSaveFailed = true
+            exitConfirmationVisible = true
+            return false
+        }
+        if (battle == null) return true
+        exitSaveFailed = !persistBattle()
+        if (!exitSaveFailed) exitConfirmationVisible = false
+        return !exitSaveFailed
+    }
+
+    /** 新战先播训练师举球；恢复快照或独立面板预览可直接就绪。 */
     fun chooseNpcOpponent() {
-        if (phase != GamePhase.ARENA_IDLE) return
-        scene?.spawnEnemyTrainer()
-        phase = GamePhase.BATTLE_SETUP
+        if (phase != GamePhase.ARENA_IDLE || opponentEntryElapsed != null) return
+        val currentScene = scene
+        currentScene?.spawnEnemyTrainer()
+        if (currentScene != null && PlayerState.profile.run.battle == null) {
+            currentScene.trainerEntryProgress = 0f
+            opponentEntryElapsed = 0f
+        } else {
+            phase = GamePhase.BATTLE_SETUP
+        }
         rightMenuVisible = false
     }
 
@@ -292,7 +326,7 @@ class BattleController {
     /** 手柄兜底：直接投球。 */
     fun throwBallFallback() {
         if (phase != GamePhase.BATTLE_SETUP || scene?.ballInFlight == true) return
-        ballArmed = false
+        throwRelease.reset()
         scene?.throwBallLocal(Vector3(0f, 1.2f, -0.3f), Vector3(0f, 3.0f, -6.0f))
     }
 
@@ -318,7 +352,7 @@ class BattleController {
         forceSwitch = requireNotNull(engine).needsForcedSwitch()
         switchMenuVisible = forceSwitch
         leftMenuVisible = !forceSwitch
-        persistBattle()
+        if (profile.run.battle == null) persistBattle()
     }
 
     fun selectMove(move: Move, source: MoveSource = MoveSource.BUTTON) {
@@ -560,7 +594,6 @@ class BattleController {
         val potion = items.firstOrNull { it.kind == ItemKind.HP_POTION && it.amount > 0 } ?: return
         if (eng.useHpPotion(potion) == 0) return
         items.remove(potion)
-        syncInventory()
         syncAll()
         syncLog()
         startResolving(eng.planEnemyResponse())
@@ -573,33 +606,35 @@ class BattleController {
         val rev = items.firstOrNull { it.kind == ItemKind.REVIVE } ?: return
         if (!eng.useRevive(rev)) return
         items.remove(rev)
-        syncInventory()
         syncAll()
         syncLog()
         startResolving(eng.planEnemyResponse())
     }
 
     /** 战斗内消耗同步回存档，避免道具在返回地图后“复活”。 */
-    private fun syncInventory() {
-        val profile = PlayerState.profile
+    private fun syncInventory(profile: PlayerProfile) {
         profile.potions = items.count { it.kind == ItemKind.HP_POTION }
         profile.revives = items.count { it.kind == ItemKind.REVIVE }
     }
 
-    fun persistBattle() {
-        val b = battle ?: return
-        val profile = PlayerState.profile
-        if (!profile.run.active || profile.run.id != sessionRunId || profile.run.selectedNode != currentNode.index) return
-        syncInventory()
-        profile.run = profile.run.copy(battle = SavedBattle.capture(b, battleTurn,
-            requireNotNull(engine).enemySwitchedThisBattle, companionEnergy))
-        PlayerState.persist()
+    private fun ownsCurrentNode(profile: PlayerProfile): Boolean = profile.run.let {
+        it.active && it.id == sessionRunId && it.currentNode == currentNode && it.pendingRewardNode == null
+    }
+
+    private fun persistBattle(): Boolean {
+        val b = battle ?: return false
+        val snapshot = SavedBattle.capture(b, battleTurn, requireNotNull(engine).enemySwitchedThisBattle, companionEnergy)
+        return PlayerState.transact {
+            if (!ownsCurrentNode(it)) return@transact false
+            syncInventory(it)
+            it.run = it.run.copy(battle = snapshot.copy(reserves = it.run.battle?.reserves.orEmpty()))
+            true
+        }
     }
 
     private fun endBattle(playerWon: Boolean) {
         if (phase == GamePhase.RESULT) return
         if (battle == null) return
-        val profile = PlayerState.profile
         resultPlayerWon = playerWon
         phase = GamePhase.RESULT
         leftMenuVisible = false
@@ -610,23 +645,39 @@ class BattleController {
         charging = false
         charge.cancel()
         pendingMove = null
+        resultSaveFailed = !saveBattleResult()
+    }
 
+    fun retryBattleResult(): Boolean {
+        if (phase != GamePhase.RESULT) return false
+        if (resultSaveFailed) resultSaveFailed = !saveBattleResult()
+        return !resultSaveFailed
+    }
+
+    private fun saveBattleResult(): Boolean {
+        val battle = battle ?: return false
         val node = currentNode
-        val ownedBefore = profile.unlocked.toSet()
-        syncInventory()
-        if (playerWon && CampaignFlow.finishBattle(profile, sessionRunId, node, requireNotNull(battle))) {
+        val ownedBefore = PlayerState.profile.unlocked.toSet()
+        val committed = PlayerState.transact {
+            if (!ownsCurrentNode(it)) return@transact false
+            syncInventory(it)
+            if (resultPlayerWon) CampaignFlow.finishBattle(it, sessionRunId, node, battle)
+            else CampaignFlow.loseRun(it, sessionRunId, battle)
+        }
+        if (!committed) return false
+        val profile = PlayerState.profile
+        if (resultPlayerWon) {
             rewardGold = node.rewardGold
             unlockedText = (profile.unlocked - ownedBefore).mapNotNull { DemoData.speciesOf(it.name)?.name }.joinToString("，")
             runCleared = node.depth == CampaignMap.DEPTHS
             walletGold = profile.run.gold
         } else {
-            if (!playerWon) CampaignFlow.loseRun(profile, sessionRunId, battle)
             rewardGold = 0
             unlockedText = ""
             runCleared = false
         }
         runRelics = profile.run.relics
-        PlayerState.persist()
+        return true
     }
 
     private fun syncLog() {
@@ -649,7 +700,7 @@ class BattleController {
         playerLevel = p.level
         enemyLevel = e.level
         playerElement = p.element
-        enemyElement = e.element
+        enemyCreatureId = e.species.creatureId
         playerEnergy = p.energy
         playerMaxEnergy = p.maxEnergy
         playerStatus = p.status
@@ -689,3 +740,5 @@ class BattleController {
         return kotlin.math.sqrt(dx * dx + dz * dz)
     }
 }
+
+private const val OPPONENT_ENTRY_SECONDS = .72f

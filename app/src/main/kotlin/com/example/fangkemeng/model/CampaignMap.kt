@@ -3,7 +3,7 @@ package com.example.fangkemeng.model
 import kotlin.random.Random
 
 enum class NodeType(val displayName: String) { BATTLE("战斗"), ELITE("精英"), BOSS("首领") }
-enum class RunPhase { READY, RUNNING, WON, LOST }
+enum class RunPhase { READY, RUNNING, WON, LOST, ABANDONED }
 
 /** 每局冻结的节点与出边；编号是身份，depth 才是战斗层数。 */
 data class MapNode(
@@ -42,10 +42,12 @@ data class RunState(
     val rewardChoices: List<RewardChoice> = emptyList(),
     val battle: SavedBattle? = null,
     val settledGold: Int = 0,
+    val pendingRewardPaidToWallet: Boolean = false,
+    val squad: RunSquad? = null,
 ) {
     val relicSet: Set<String> get() = relics.toSet()
     val active: Boolean get() = phase == RunPhase.RUNNING
-    val completed: Boolean get() = phase == RunPhase.WON || phase == RunPhase.LOST
+    val completed: Boolean get() = phase != RunPhase.READY && !active
     val completedCount: Int get() = path.size
     val layer: Int get() = (path.size + 1).coerceAtMost(CampaignMap.DEPTHS)
     fun node(index: Int): MapNode? = nodes.firstOrNull { it.index == index }
@@ -134,8 +136,9 @@ object CampaignMap {
 
     fun supplyStock(profile: PlayerProfile): List<ShopEntry> {
         val run = profile.run
-        val damaged = profile.party.any { (run.hp[it] ?: 0) in 1 until CreatureGrowth.maxHp(profile.levelOf(it)) }
-        val down = profile.party.any { run.hp[it] == 0 }
+        val squad = profile.battleSquad
+        val damaged = squad.party.any { (run.hp[it] ?: 0) in 1 until CreatureGrowth.maxHp(squad.levelOf(it)) }
+        val down = squad.party.any { run.hp[it] == 0 }
         return listOf(
             ShopEntry("potion", "伤药 ×1", "回复 35 生命", PRICE_POTION),
             ShopEntry("revive", "复活符 ×1", "复活伙伴，回复 50% 生命", PRICE_REVIVE),

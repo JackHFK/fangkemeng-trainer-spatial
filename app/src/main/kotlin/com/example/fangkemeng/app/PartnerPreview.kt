@@ -14,16 +14,15 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.fangkemeng.battle.BattleCreature
-import com.example.fangkemeng.battle.ProceduralCreatureFactory
+import com.example.fangkemeng.battle.SpatialVoxelArt
+import com.example.fangkemeng.battle.SharedArtLighting
 import com.example.fangkemeng.model.CreatureId
 import com.pico.spatial.core.container.SpatialViewContent
-import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.SceneUpdateContext
 import com.pico.spatial.core.ecs.System as SpatialSystem
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.ViewCoordinateSpace
-import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.ui.foundation.content.SpatialView
@@ -78,7 +77,8 @@ internal class PartnerPreviewState {
     private var preparedSize: IntSize? = null
     private var fittedSize: IntSize? = null
     private var expectedExtent: Vector3? = null
-    private var yawDeg = 0f
+    private var yawDeg = -27f
+    private var previewAge = 0f
     private var disposed = false
 
     @Synchronized
@@ -88,13 +88,11 @@ internal class PartnerPreviewState {
         placementOwner.enabled = active
         val fittedRoot = Entity().apply { enabled = false }
         val rotationRoot = Entity()
-        val model = ProceduralCreatureFactory.create(creatureId)
+        val model = SpatialVoxelArt.creature(creatureId)
         placementOwner.addChild(fittedRoot)
         fittedRoot.addChild(rotationRoot)
         rotationRoot.addChild(model.root)
-        placementOwner.addChild(Entity().apply {
-            components.set(DirectionalLightComponent(Color4.WHITE, 900f))
-        })
+        placementOwner.addChild(SharedArtLighting.create())
         content.addEntity(placementOwner)
         this.content = content
         owner = placementOwner
@@ -162,11 +160,11 @@ internal class PartnerPreviewState {
                 abs(extent.y - expected.y) > 0.001f ||
                 abs(extent.z - expected.z) > 0.001f
             ) return
-            // 将剩余垂直留白放在下方，让精灵脚部与玩法说明按钮保持间距。
+            // 模型留在预览中心；上方标题与钱包需要独立留白。
             transform.setPosition(
                 Vector3(
                     0f,
-                    viewHalfHeight(content) * (1f - PREVIEW_FILL),
+                    -viewHalfHeight(content) * 0.04f,
                     -(max(0.10f, fitted.size.z * 0.5f) + 0.06f),
                 ),
             )
@@ -177,7 +175,8 @@ internal class PartnerPreviewState {
         if (!active) return
         val dt = context.deltaTime.coerceIn(0f, 0.05f)
         model.tick(dt)
-        yawDeg = (yawDeg + 22f * dt) % 360f
+        previewAge += dt
+        if (previewAge > 2.8f) yawDeg = (yawDeg + 14f * dt) % 360f
         rotationRoot.components.get(TransformComponent::class.java)
             ?.setEulerAngles(EulerAngles(0f, yawDeg, 0f))
     }
@@ -197,7 +196,7 @@ internal class PartnerPreviewState {
     }
 
     private companion object {
-        const val PREVIEW_FILL = 0.72f
+        const val PREVIEW_FILL = 0.58f
     }
 }
 

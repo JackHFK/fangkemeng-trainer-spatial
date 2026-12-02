@@ -2,8 +2,6 @@
 
 [简体中文](README.zh-CN.md) | English
 
-![Fangkemeng Trainer poster](output/artwork/fangkemeng-poster.png)
-
 **Fangkemeng Trainer** is a mixed-reality companion battle game for PICO. Recruit and train voxel companions at camp, choose a branching adventure route, throw a ball in physical space to begin a battle, and combine turn-based commands with gesture charging.
 
 ## Gameplay
@@ -40,7 +38,7 @@ Camp, party preparation, and route selection appear in a window, while battles t
 
 The 12 companions, trainers, and arenas are built from geometric primitives such as boxes and spheres. Colors, materials, and moving parts give them distinct appearances and animations. Arena designs cover nine themes: meadow, arena, forest, volcanic, ruins, storm, crystal, sky, and throne.
 
-The game icon and poster are in [`output/artwork`](output/artwork/).
+Launcher icons are packaged in `app/src/main/res/mipmap-*`. All gameplay scenes share the native models, motion clips, and PBR materials in `app/src/main/assets/voxel`.
 
 ## Build and Run
 
@@ -77,7 +75,6 @@ app/src/main/kotlin/com/example/fangkemeng/
   ui/        SpatialUI components and theme
 app/src/main/res/   Android resources and launcher icons
 app/src/test/       JVM unit tests
-output/artwork/    Game icon and poster
 ```
 
 ## License

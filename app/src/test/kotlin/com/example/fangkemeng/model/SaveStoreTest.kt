@@ -56,7 +56,7 @@ class SaveStoreTest {
         assertEquals(3, loaded.potions)
         assertEquals(2, loaded.revives)
         assertEquals(listOf(Relic.LEAF_CREST.id), loaded.run.relics)
-        assertEquals(3, values["runSchema"])
+        assertEquals(4, values["runSchema"])
         assertEquals(loaded.run, RunCodec.decode(values["runState"] as String))
         assertEquals(loaded, SaveStore.load())
         assertEquals(247, values["walletGold"])
@@ -147,7 +147,7 @@ class SaveStoreTest {
                 battle = SavedBattle(List(3) { MonBattleState(10, 2, StatusEffect.POISON) },
                     List(3) { MonBattleState(7, 1, StatusEffect.PARALYZE) }, 1, 2, 4, true, .75f))
             SaveStore.save(p)
-            assertEquals(p, SaveStore.load())
+            assertEquals(p.copy(run = p.run.withLegacySquad(p)), SaveStore.load())
         }
     }
 
@@ -168,13 +168,33 @@ class SaveStoreTest {
             values["runSchema"] = 2
             val loaded = SaveStore.load()
             assertEquals(p.copy(run = loaded.run), loaded)
-            assertEquals(p.run.copy(nodes = loaded.run.nodes), loaded.run)
+            assertEquals(p.run.withLegacySquad(p).copy(nodes = loaded.run.nodes), loaded.run)
             assertEquals(listOf(if (selected == 32 || path.last() == 32) 32 else 30), loaded.run.node(20)!!.next)
             assertTrue(loaded.run.nodes.filter { it.depth == 2 }.all { it.next.size == 1 })
             assertEquals(p.run.nodes.map { it.copy(next = emptyList()) }, loaded.run.nodes.map { it.copy(next = emptyList()) })
-            assertEquals(3, values["runSchema"])
+            assertEquals(4, values["runSchema"])
             assertEquals(loaded, SaveStore.load())
             assertEquals(loaded.run, RunCodec.decode(values["runState"] as String))
         }
+    }
+
+    @Test fun replacingAChallengeDoesNotReplaceTheAccountAndRejectsStaleConfirmation() {
+        val p = PlayerProfile(gold = 410, totalWins = 7, bestLayer = 4)
+        val id = CreatureId.SEED_CUB
+        assertTrue(CampaignFlow.trainPartner(p, id, 10))
+        assertTrue(CampaignFlow.beginRun(p))
+        p.run = p.run.copy(gold = 37)
+        p.revives = 2
+        assertTrue(SaveStore.save(p))
+        assertFalse(PlayerState.startChallenge("stale-dialog"))
+        assertEquals(p, SaveStore.load())
+        assertTrue(PlayerState.startChallenge(p.run.id))
+        val new = SaveStore.load()
+        assertNotEquals(p.run.id, new.run.id)
+        assertEquals(p.gold + 3, new.gold)
+        assertEquals(7, new.totalWins)
+        assertEquals(4, new.bestLayer)
+        assertEquals(0, new.revives)
+        assertEquals(11, new.run.squad!!.levelOf(id))
     }
 }

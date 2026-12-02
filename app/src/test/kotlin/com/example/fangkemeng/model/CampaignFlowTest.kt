@@ -219,21 +219,33 @@ class CampaignFlowTest {
         assertEquals(30, p.run.hp[p.party[0]])
     }
 
-    @Test fun ongoingRunLocksMetaProgressAndRestartUntilExplicitEnd() {
+    @Test fun growthAndLocalLineupAreSeparateWhileTheNextRunTakesNewLevels() {
         val p = profile()
         val run = p.run
         val party = p.party.toList()
-        assertFalse(CampaignFlow.recruitPartner(p, "partner:${CreatureId.PUFF}"))
-        assertFalse(CampaignFlow.trainPartner(p, p.party.first(), 10))
-        assertFalse(p.commitPreparation(party.reversed(), party.associateWith { p.loadoutOf(it).map(Move::name) }))
-        p.startNewRun()
+        val first = party.first()
+        assertTrue(CampaignFlow.recruitPartner(p, "partner:${CreatureId.PUFF}"))
+        assertTrue(CampaignFlow.trainPartner(p, first, 10))
         assertEquals(run, p.run)
+        assertFalse(p.commitPreparation(listOf(CreatureId.PUFF), emptyMap()))
+        val custom = DemoData.movesFor(first).takeLast(3).map(Move::name)
+        assertTrue(p.commitPreparation(party.reversed(), mapOf(first to custom)))
+        assertEquals(party, p.party)
+        assertTrue(p.loadouts.isEmpty())
+        val before = p.run.newBattle(p, p.run.currentNode!!)
+        assertEquals(party.last(), before.player.species.creatureId)
+        assertEquals(10, before.playerTeam.first { it.species.creatureId == first }.level)
+        assertEquals(custom, before.playerTeam.first { it.species.creatureId == first }.moves.map(Move::name))
+        val edited = p.run
+        p.startNewRun()
+        assertEquals(edited, p.run)
         advance(p, 1)
         val earned = p.run.gold
+        val wallet = p.gold
         assertTrue(CampaignFlow.loseRun(p, p.run.id))
-        assertEquals(500 + earned, p.gold)
+        assertEquals(wallet + earned, p.gold)
         assertFalse(CampaignFlow.loseRun(p, p.run.id))
-        assertEquals(500 + earned, p.gold)
+        assertEquals(wallet + earned, p.gold)
         assertEquals(RunPhase.LOST, p.run.phase)
         p.potions = 2
         val oldId = p.run.id
@@ -242,7 +254,36 @@ class CampaignFlowTest {
         assertEquals(RunPhase.READY, p.run.phase)
         assertTrue(p.run.hp.isEmpty())
         assertEquals(0, p.potions)
-        assertTrue(CampaignFlow.trainPartner(p, p.party.first(), 10))
+        assertTrue(CampaignFlow.beginRun(p))
+        assertEquals(11, p.run.squad!!.levels[first])
+        assertTrue(p.commitPreparation(listOf(CreatureId.PUFF), emptyMap()))
+    }
+
+    @Test fun editingSavedLineupPreservesActiveIdentityAndReservesAcrossReload() {
+        val p = profile()
+        val (seed, turtle, bird) = p.party
+        val node = p.run.currentNode!!
+        val b = p.run.newBattle(p, node)
+        b.playerActive = 1
+        b.player.energy = 2
+        b.player.hp = 17
+        b.player.status = StatusEffect.POISON
+        b.playerTeam[0].hp = 9
+        val before = SavedBattle.capture(b, 4, true, .75f)
+        p.run = p.run.copy(battle = before)
+        assertTrue(p.commitPreparation(listOf(bird, turtle), emptyMap()))
+        p.run = RunCodec.decode(RunCodec.encode(p.run))
+        assertEquals(4, p.run.battle!!.turn)
+        assertEquals(before.enemy, p.run.battle!!.enemy)
+        assertEquals(before.player[0], p.run.battle!!.reserves[seed])
+        assertEquals(9, p.run.hp[seed])
+        val resumed = p.run.newBattle(p, node)
+        assertEquals(turtle, resumed.player.species.creatureId)
+        assertEquals(17, resumed.player.hp)
+        assertEquals(StatusEffect.POISON, resumed.player.status)
+        assertTrue(p.commitPreparation(listOf(seed, turtle), emptyMap()))
+        assertEquals(before.player[0], p.run.battle!!.player[0])
+        assertEquals(before.player[1], p.run.battle!!.player[1])
     }
 
     @Test fun battleSnapshotsRestoreAllTurnStateAndDeterministicNextTurn() {

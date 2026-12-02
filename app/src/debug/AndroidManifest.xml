@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
-        <activity
-            android:name=".app.UiPreviewActivity"
-            android:exported="true"
-            android:theme="@style/Theme.Fangkemeng" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:name=".debug.UiArtApplication" tools:replace="android:name">
+        <activity android:name=".app.UiPreviewActivity"
+            android:exported="true" android:theme="@style/Theme.Fangkemeng" />
+        <receiver android:name=".debug.UiArtReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.fangkemeng.UI_ART" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
