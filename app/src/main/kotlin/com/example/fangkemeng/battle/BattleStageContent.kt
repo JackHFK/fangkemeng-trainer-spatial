@@ -42,14 +42,13 @@ private const val PANEL_COMMAND = 2
 private const val PANEL_ENEMY = 8
 private const val PANEL_RESULT = 6
 private const val PANEL_STATUS = 3
+private const val PANEL_LEFT = 4
 private const val ENEMY_PLATE_RISE_M = .12f
-private val CommandPosition = Vector3(.208f, -.218f, -.71f)
-// 选招留白只调整这块附件的高度；保留其它战斗状态的机位和命中面。
-private val SelectCommandPosition = Vector3(.231f, -.282f, -.71f)
-private val NoticeCommandPosition = Vector3(.223f, -.299f, -.71f)
-private val FullCommandPosition = Vector3(.223f, -.265f, -.71f)
+// 跟随头显的面板统一居中并下移 0.15 米，保留原阅读距离和缩放。
+private const val HEAD_PANEL_Y = -.15f
+private val HeadPanelPosition = Vector3(0f, HEAD_PANEL_Y, -.71f)
 
-/** 战斗 Stage 内容：手部追踪 + 头前统一指令面板 + 3D 场景。 */
+/** 战斗 Stage 内容：手部追踪 + 左手指令面板 + 头前提示 + 3D 场景。 */
 @Composable
 fun BattleStageContent(
     navigation: GameNavigationState = GameNavigationState,
@@ -113,8 +112,10 @@ fun BattleStageContent(
         }
     }
 
-    // 指令与结算跟随视线，敌方名牌仍由角色位置锚定。
+    // 回合指令跟随左掌；提示与结算跟随视线，敌方名牌由角色位置锚定。
     val hmdAnchor = remember { Entity() }
+    val leftAnchor = remember { Entity() }
+    var leftAnchorReady by remember { mutableStateOf(false) }
     val enemyAnchor = remember { Entity() }
     val sceneRef = remember { arrayOfNulls<BattleScene>(1) }
     val loop = remember { SpatialFrameLoop() }
@@ -130,22 +131,18 @@ fun BattleStageContent(
 
     val replayLeft = leftJointsOverride?.invoke()
     val leftTracked = replayLeft != null || handData.left != null
+    val leftReady = leftTracked && leftAnchorReady
     val inTurn = controller.phase == GamePhase.BATTLE_TURN
-    // 张手可展开，但主要指令始终在固定位置，不与手边面板争焦点。
+    // 张手展开左手菜单；通知占用头前面板，失去左手追踪时也在头前提供指令。
     val showHeadPanel = controller.exitConfirmationVisible || controller.phase == GamePhase.ARENA_IDLE ||
         controller.phase == GamePhase.BATTLE_SETUP ||
-        (inTurn && (!leftTracked || controller.leftMenuVisible || controller.switchMenuVisible ||
-            controller.charging || controller.resolving || controller.enemyReplacing))
-    val showStatus = !showHeadPanel && inTurn
+        (inTurn && !controller.resolving && (!leftReady ||
+            controller.charging || controller.enemyReplacing))
+    val showLeftPanel = !showHeadPanel && leftReady && inTurn && !controller.resolving &&
+        (controller.leftMenuVisible || controller.switchMenuVisible)
+    val showStatus = !showHeadPanel && !showLeftPanel && inTurn && !controller.resolving
     val needsFallbackThrow = handData.right == null
-    val bagOpen = rememberBattleBag(controller, panelVisible = showHeadPanel)
-    val commandPosition by rememberUpdatedState(when (controller.commandCardSize(needsFallbackThrow, bagOpen.value)) {
-        CommandCardSize.Standard -> CommandPosition
-        CommandCardSize.Select -> SelectCommandPosition
-        CommandCardSize.Notice -> NoticeCommandPosition
-        CommandCardSize.Full -> FullCommandPosition
-    })
-
+    val bagOpen = rememberBattleBag(controller, panelVisible = showHeadPanel || showLeftPanel)
     val commandContent: @Composable () -> Unit = {
         BattleCommandPanel(
             controller = controller,
@@ -155,7 +152,6 @@ fun BattleStageContent(
             onCloseSwitch = { controller.closeSwitchMenu() },
             onUsePotion = { controller.useFirstPotion() },
             onUseRevive = { controller.useRevive() },
-            onAssist = { controller.triggerCompanionAssist() },
             onReturnToMap = saveAndReturnToRoute,
             onFallbackThrow = if (needsFallbackThrow) controller::throwBallFallback else null,
             bagOpen = bagOpen,
@@ -178,6 +174,15 @@ fun BattleStageContent(
                 val left = replayLeft ?: HandJointMapper.leftJoints(handData)
                 sceneRef[0]?.updateCompanionCat(dt, hmdData.hmdPose.position, hmdData.hmdPose.rotation)
                 controller.tick(dt, right, left, chargeAnchorOverride)
+                // 先更新手势，再读取当帧左掌坐标，避免使用上一帧位置或失追踪后的旧锚点。
+                val leftPosition = controller.leftMenuAnchor()?.let { sceneRef[0]?.toContent(it) }
+                val leftTransform = leftAnchor.components.get(TransformComponent::class.java)
+                if (leftPosition != null && leftTransform != null) {
+                    leftTransform.setPosition(leftPosition)
+                    // 只借用头显朝向让面板正面可读；平移始终由左掌位置决定。
+                    leftTransform.setQuaternion(hmdData.hmdPose.rotation)
+                }
+                leftAnchorReady = leftPosition != null && leftTransform != null
                 sceneRef[0]?.updateCompanionTouch(dt, right, left)
     })
 
@@ -192,6 +197,9 @@ fun BattleStageContent(
                 }
                 AttachmentPanel(PANEL_STATUS) {
                     if (showStatus) BattleStatusStrip(controller)
+                }
+                AttachmentPanel(PANEL_LEFT) {
+                    if (showLeftPanel) commandContent()
                 }
                 AttachmentPanel(PANEL_ENEMY) {
                     // E16 仍在当前擂台；有存活对手时保留其实际名牌。
@@ -212,6 +220,7 @@ fun BattleStageContent(
             },
         ) { content, attachments ->
             content.addEntity(hmdAnchor)
+            content.addEntity(leftAnchor)
             content.addEntity(enemyAnchor)
 
             val enteredAt = android.os.SystemClock.elapsedRealtime()
@@ -247,20 +256,19 @@ fun BattleStageContent(
                     slot
                 }
             }
-            var commandSlot: Entity? = null
-            var lastCommandPosition: Vector3? = null
-            // E01–E18 共用右下阅读区，中央始终留给投球和伙伴动作。
+            // 头前反馈统一居中下移；回合菜单仍挂到左掌，不重建已绑定的附件节点。
             fun bindPanels() {
-            val position = commandPosition
-            if (position != lastCommandPosition) {
-                // 通知、投球、施法和离场共用原附件，返回选招时恢复原位置。
-                val attached = commandSlot
-                if (attached == null) commandSlot = placeHead(PANEL_COMMAND, position, .50f)
-                else attached.components.get(TransformComponent::class.java)?.setPosition(position)
-                if (commandSlot != null) lastCommandPosition = position
+            placeHead(PANEL_COMMAND, HeadPanelPosition, .50f)
+            placeHead(PANEL_STATUS, HeadPanelPosition, .50f)
+            placeHead(PANEL_RESULT, Vector3(0f, HEAD_PANEL_Y, -.78f), .60f)
+            if (PANEL_LEFT !in placed) attachments.entity(PANEL_LEFT)?.let { panel ->
+                val slot = Entity().apply {
+                    components.get(TransformComponent::class.java)?.scaleBy(.50f)
+                    addChild(panel)
+                }
+                leftAnchor.addChild(slot)
+                placed += PANEL_LEFT
             }
-            placeHead(PANEL_STATUS, Vector3(.237f, -.319f, -.71f), .50f)
-            placeHead(PANEL_RESULT, Vector3(.300f, -.332f, -.78f), .60f)
             if (PANEL_ENEMY !in placed) attachments.entity(PANEL_ENEMY)?.let { panel ->
                 val slot = Entity().apply {
                     components.get(TransformComponent::class.java)?.scaleBy(3.0f)

@@ -361,7 +361,7 @@ private fun UiArtGallery(sample: UiArtSample) {
                         if (sample.name == "battle-status") BattleStatusStrip(controller)
                         else BattleCommandPanel(controller, controller::selectMove, controller::openSwitchMenu,
                             controller::switchMember, controller::closeSwitchMenu, controller::useFirstPotion,
-                            controller::useRevive, controller::triggerCompanionAssist,
+                            controller::useRevive,
                             bagOpen = rememberBattleBag(controller, initiallyOpen = sample.name in setOf("battle-items", "battle-empty")),
                             onReturnToMap = { closed = true })
                     }

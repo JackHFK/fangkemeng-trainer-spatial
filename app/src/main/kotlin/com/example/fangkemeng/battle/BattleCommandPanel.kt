@@ -47,6 +47,7 @@ import com.pico.spatial.ui.design.Text
 
 private val PanelWidth = 480.dp
 private val ReviewedCommandWidth = 512.dp
+private val ChargeCommandWidth = 420.dp
 private val FullCommandContentHeight = 356.dp
 private val NoticeContentHeight = 136.dp
 private val StatusWidth = 422.dp
@@ -54,10 +55,10 @@ private val HudHealth = Color(0xFF80BD8C) // design-style: fixed-figma-color E01
 private val HudLowHealth = Color(0xFFD08A54) // design-style: fixed-figma-color E01 低生命条颜色
 private val HudHealthTrack = Color(0xFF132E27) // design-style: fixed-figma-color E01 生命条底槽
 
-internal enum class CommandCardSize { Standard, Select, Notice, Full }
+internal enum class CommandCardSize { Standard, Select, Notice, Full, Charge }
 
 private val BattleController.hasBagActions: Boolean
-    get() = companionAssistReady || items.any { it.kind == ItemKind.HP_POTION || it.kind == ItemKind.REVIVE }
+    get() = items.any { it.kind == ItemKind.HP_POTION || it.kind == ItemKind.REVIVE }
 
 @Composable
 internal fun rememberBattleBag(
@@ -72,15 +73,14 @@ internal fun BattleController.commandCardSize(hasFallbackThrow: Boolean, itemsOp
     phase == GamePhase.BATTLE_SETUP && hasFallbackThrow -> CommandCardSize.Full
     phase == GamePhase.BATTLE_TURN && switchMenuVisible -> CommandCardSize.Full
     phase == GamePhase.BATTLE_TURN -> when {
-        charging -> CommandCardSize.Full
-        resolving -> CommandCardSize.Notice
+        charging -> CommandCardSize.Charge
         itemsOpen -> if (hasBagActions) CommandCardSize.Standard else CommandCardSize.Full
         else -> CommandCardSize.Select
     }
     else -> CommandCardSize.Standard
 }
 
-/** 头前面板沿用皮革手册与珐琅徽章；显隐、空间位置继续由战斗 Stage 负责。 */
+/** 战斗指令沿用皮革手册与珐琅徽章；显隐、空间位置继续由战斗 Stage 负责。 */
 @Composable
 fun BattleCommandPanel(
     controller: BattleController,
@@ -90,7 +90,6 @@ fun BattleCommandPanel(
     onCloseSwitch: () -> Unit,
     onUsePotion: () -> Unit,
     onUseRevive: () -> Unit,
-    onAssist: () -> Unit,
     modifier: Modifier = Modifier,
     onReturnToMap: (() -> Unit)? = null,
     onFallbackThrow: (() -> Unit)? = null,
@@ -98,6 +97,8 @@ fun BattleCommandPanel(
 ) {
     var itemsOpen by bagOpen
     val inTurn = controller.phase == GamePhase.BATTLE_TURN
+    // 出招演出时留出视野；回放与失去手部追踪时也不绘制空提示底板。
+    if (inTurn && controller.resolving && !controller.exitConfirmationVisible) return
     val modal = when {
         controller.exitConfirmationVisible -> BattleCommandOverlay.Exit
         itemsOpen && inTurn && !controller.resolving && !controller.charging ->
@@ -126,7 +127,11 @@ fun BattleCommandPanel(
         else -> null
     }
     BattleReviewPlate(art) {
-        val width = if (cardSize == CommandCardSize.Standard) PanelWidth else ReviewedCommandWidth
+        val width = when (cardSize) {
+            CommandCardSize.Standard -> PanelWidth
+            CommandCardSize.Charge -> ChargeCommandWidth
+            else -> ReviewedCommandWidth
+        }
         Column(Modifier.width(width).padding(14.dp)) {
             when {
                 shown == BattleCommandOverlay.Exit -> ExitConfirmation(
@@ -137,7 +142,7 @@ fun BattleCommandPanel(
                 controller.enemyReplacing -> CommandNotice("对手派出 ${controller.enemyName}", "等待本场动作完成")
                 shown == BattleCommandOverlay.Bag ->
                         ItemSheet(controller, { onUsePotion(); itemsOpen = false },
-                            { onUseRevive(); itemsOpen = false }, { onAssist(); itemsOpen = false },
+                            { onUseRevive(); itemsOpen = false },
                             { itemsOpen = false })
                 shown == BattleCommandOverlay.EmptyBag -> EmptyBagCard { itemsOpen = false }
                 shown == BattleCommandOverlay.Switch -> SwitchSheet(controller,
@@ -159,7 +164,6 @@ fun BattleCommandPanel(
                             Modifier.fillMaxWidth().padding(top = 10.dp).height(42.dp), enabled = controller.canReturnToMap)
                     }
                 inTurn && controller.charging -> ChargeRow(controller)
-                inTurn && controller.resolving -> CommandNotice("对手行动中…", "等待本场动作完成")
                 controller.phase == GamePhase.ARENA_IDLE -> CommandNotice("对手入场中…", showLockedReturn = onReturnToMap != null)
             }
         }
@@ -388,19 +392,21 @@ private fun ChargeRow(controller: BattleController) {
     val extra = cost - (controller.pendingMove?.cost ?: 0)
     val name = controller.pendingMove?.name ?: "施法"
     val mode = if (canBoost) "强化" else "普通施法"
-    // E04 / E05 使用同一尺寸的底板和文字位置；普通施法保留留白。
-    Box(Modifier.fillMaxWidth().height(FullCommandContentHeight).padding(horizontal = 11.dp)) {
-        BrandTitle("$name · $mode", Modifier.padding(top = 9.dp), 32.sp, 5.dp, 3.dp,
+    // 两种施法状态共用紧凑排版；高度随内容收缩，普通施法不留空进度条区域。
+    Column(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BrandTitle("$name · $mode", Modifier, 30.sp, 4.dp, 2.dp,
             androidx.compose.ui.text.style.TextAlign.Start)
-        Text(if (canBoost) "挥右手蓄力，握拳释放" else "握拳释放", Modifier.padding(top = 76.dp),
-            color = ReviewInk.mint, fontSize = 26.sp, maxLines = 1)
-        Row(Modifier.padding(top = 148.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (extra > 0) "强化消耗" else "本招消耗", Modifier.width(242.dp),
+        Text(if (canBoost) "挥右手蓄力，握拳释放" else "握拳释放",
+            color = ReviewInk.mint, fontSize = 24.sp, maxLines = 1)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (extra > 0) "强化消耗" else "本招消耗",
                 color = ReviewInk.cream, fontSize = 23.sp)
-            EnergyBeans(cost, cost, "本次施法消耗", DpSize(28.dp, 18.dp), 8.dp, emphasized = true)
+            EnergyBeans(cost, cost, "本次施法消耗", DpSize(22.dp, 14.dp), 6.dp, emphasized = true)
         }
         if (canBoost) {
-            Canvas(Modifier.padding(top = 237.dp).fillMaxWidth().height(23.dp).semantics {
+            Canvas(Modifier.fillMaxWidth().height(20.dp).semantics {
                 contentDescription = "蓄力进度"
                 progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
             }) {
@@ -467,7 +473,7 @@ private fun SwitchSheet(controller: BattleController, onSwitchTo: (Int) -> Unit,
 @Composable
 private fun ItemSheet(
     controller: BattleController, onUsePotion: () -> Unit, onUseRevive: () -> Unit,
-    onAssist: () -> Unit, onClose: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val potions = controller.items.count { it.kind == ItemKind.HP_POTION }
     val revives = controller.items.count { it.kind == ItemKind.REVIVE }
@@ -482,7 +488,6 @@ private fun ItemSheet(
             controller.playerHp < controller.playerMaxHp, onUsePotion)
         if (revives > 0) ItemRow("复活符", revives,
             if (hasFainted) "复活伙伴，回复 50% 生命" else "无倒下伙伴", hasFainted, onUseRevive)
-        if (controller.companionAssistReady) ItemRow("伙伴援助", 1, "回复 22 生命", true, onAssist)
     }
 }
 
@@ -501,14 +506,14 @@ private fun EmptyBagCard(onClose: () -> Unit) {
 private fun ItemRow(title: String, count: Int, detail: String, enabled: Boolean, onClick: () -> Unit) {
     ReviewControl(onClick, Modifier.fillMaxWidth().height(52.dp), ReviewTone.Paper, enabled) { ink ->
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (title == "伙伴援助") title else "$title ×$count", Modifier.weight(1f),
+            Text("$title ×$count", Modifier.weight(1f),
                 color = ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(detail, color = ink, fontSize = 14.sp)
         }
     }
 }
 
-/** E18：头像、生命和能量保留在右下，只在选招时展开操作。 */
+/** E18：头像、生命和能量跟随头显居中下移，只在选招时展开操作。 */
 @Composable
 fun BattleStatusStrip(controller: BattleController, modifier: Modifier = Modifier) {
     BattleReviewPlate(com.example.fangkemeng.R.drawable.review_battle_status, modifier) {

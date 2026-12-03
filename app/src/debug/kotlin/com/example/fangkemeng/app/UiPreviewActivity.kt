@@ -55,7 +55,6 @@ class UiPreviewActivity : ComponentActivity() {
                                     onCloseSwitch = controller::closeSwitchMenu,
                                     onUsePotion = controller::useFirstPotion,
                                     onUseRevive = controller::useRevive,
-                                    onAssist = controller::triggerCompanionAssist,
                                     onReturnToMap = { finish() })
                             } else {
                                 val profile = remember { PlayerProfile() }

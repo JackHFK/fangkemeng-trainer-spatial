@@ -153,11 +153,6 @@ class BattleController {
     } ?: 0
     private var pendingSource: MoveSource = MoveSource.BUTTON
 
-    // ─── 伴随猫援助 ───
-    var companionEnergy by mutableStateOf(0f)
-        private set
-    var companionAssistReady by mutableStateOf(false)
-        private set
     var lastVoiceHeard by mutableStateOf("")
         private set
 
@@ -244,10 +239,6 @@ class BattleController {
             val timeout = charge.elapsed >= GestureChargeTracker.MAX_WINDOW_SEC
             val fistRelease = rightPose == HandPose.FIST && prevRightPose != HandPose.FIST
             if (timeout || fistRelease) commitCast()
-        }
-
-        if (phase == GamePhase.BATTLE_TURN && !companionAssistReady) {
-            updateCompanionCharging(dtSec, rightJoints, leftJoints)
         }
 
         if (resolving) advanceResolution(dtSec)
@@ -345,8 +336,6 @@ class BattleController {
         repeat(profile.revives) { items += Item(name = "复活符", kind = ItemKind.REVIVE, amount = 50) }
         scene?.spawnFangkemengs(b.player.species, b.enemy.species)
         syncAll()
-        companionEnergy = profile.run.battle?.companionEnergy ?: 0f
-        companionAssistReady = companionEnergy >= 1f
         phase = GamePhase.BATTLE_TURN
         leftMenuVisible = true
         forceSwitch = requireNotNull(engine).needsForcedSwitch()
@@ -552,39 +541,6 @@ class BattleController {
         persistBattle()
     }
 
-    // ─── 伴随猫援助 ───
-
-    private fun updateCompanionCharging(
-        dtSec: Float,
-        rightJoints: Map<String, Vector3>?,
-        leftJoints: Map<String, Vector3>?,
-    ) {
-        val sc = scene ?: return
-        val catPos = sc.companionPosition()
-        val rightHand = gesture.anchorPosition(HandSide.RIGHT) ?: gesture.palmPosition(HandSide.RIGHT)
-        val leftHand = gesture.anchorPosition(HandSide.LEFT) ?: gesture.palmPosition(HandSide.LEFT)
-        val near = listOfNotNull(rightHand, leftHand).any { hand ->
-            val local = sc.toContent(hand)
-            horizontalDistance(local, catPos) < COMPANION_PET_RADIUS
-        }
-        if (near) {
-            companionEnergy = (companionEnergy + dtSec / COMPANION_CHARGE_SEC).coerceAtMost(1f)
-            if (companionEnergy >= 1f) companionAssistReady = true
-        }
-    }
-
-    fun triggerCompanionAssist() {
-        val eng = engine ?: return
-        if (phase != GamePhase.BATTLE_TURN || !companionAssistReady || resolving || charging || forceSwitch || enemyReplacing) return
-        if (eng.healPlayer(COMPANION_HEAL_AMOUNT) == 0) return
-        syncAll()
-        scene?.playCompanionAssist()
-        syncLog()
-        companionEnergy = 0f
-        companionAssistReady = false
-        startResolving(eng.planEnemyResponse())
-    }
-
     // ─── 道具 ───
 
     /** 使用伤药（消耗一个）。 */
@@ -623,7 +579,7 @@ class BattleController {
 
     private fun persistBattle(): Boolean {
         val b = battle ?: return false
-        val snapshot = SavedBattle.capture(b, battleTurn, requireNotNull(engine).enemySwitchedThisBattle, companionEnergy)
+        val snapshot = SavedBattle.capture(b, battleTurn, requireNotNull(engine).enemySwitchedThisBattle)
         return PlayerState.transact {
             if (!ownsCurrentNode(it)) return@transact false
             syncInventory(it)
@@ -729,15 +685,6 @@ class BattleController {
         private const val STEP_DURATION = 3.15f
         private const val MENU_UP_OFFSET = 0.20f
         private const val MENU_FWD_OFFSET = 0.10f
-        private const val COMPANION_PET_RADIUS = 0.28f
-        private const val COMPANION_CHARGE_SEC = 2.5f
-        private const val COMPANION_HEAL_AMOUNT = 22
-    }
-
-    private fun horizontalDistance(a: Vector3, b: Vector3): Float {
-        val dx = a.x - b.x
-        val dz = a.z - b.z
-        return kotlin.math.sqrt(dx * dx + dz * dz)
     }
 }
 

@@ -198,10 +198,9 @@ internal fun ReviewedRewards(run: RunState, onPick: (String, Int, String, String
                 GameImage(R.drawable.review_reward_paper, rect(x - 171, 625, 342, 134), crop = false)
                 Caption(option.name, x - 133, 648, 27, ReviewInk.ink, true)
                 Caption(option.description, x - 132, 687, 20, ReviewInk.muted, width = 272)
-                val highlight = failedChoice?.let { it == option.id } ?: (index == 1)
+                // 三项领取共用相同底板和文字色，失败反馈由上方提示条负责。
                 RewardAction("领取", "${option.name} · 领取", x - 133, 758, 266, 55, 23,
-                    if (highlight) R.drawable.review_reward_pick_highlight else R.drawable.review_reward_pick,
-                    if (highlight) ReviewInk.ink else ReviewInk.cream) {
+                    R.drawable.review_reward_pick) {
                     if (option.relicId != null && run.relics.size >= Relic.MAX_EQUIPPED) {
                         replacement = option
                     } else {
