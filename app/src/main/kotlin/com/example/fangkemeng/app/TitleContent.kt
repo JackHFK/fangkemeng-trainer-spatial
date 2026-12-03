@@ -89,7 +89,7 @@ internal fun ReviewLayout.TitleGuide(onClose: () -> Unit) {
     val rules = listOf(
         "投球" to "右手握拳抓住球，挥手并松开。",
         "出招" to "张开左手选招；挥右手蓄力，握拳释放。\n每回合恢复 2 豆。",
-        "队伍" to "选 1–3 位伙伴，各带 3 招。\n伸手为猫充能，可援助治疗。",
+        "队伍" to "选 1–3 位伙伴，各带 3 招。",
         "远征" to "共七层。生命和遗物跨战保留。\n第四层领奖后、选下一关前可补给。",
     )
     rules.forEachIndexed { index, (name, rule) ->

@@ -44,11 +44,9 @@ private const val PANEL_RESULT = 6
 private const val PANEL_STATUS = 3
 private const val PANEL_LEFT = 4
 private const val ENEMY_PLATE_RISE_M = .12f
-private val CommandPosition = Vector3(.208f, -.218f, -.71f)
-// 选招留白只调整这块附件的高度；保留其它战斗状态的机位和命中面。
-private val SelectCommandPosition = Vector3(.231f, -.282f, -.71f)
-private val NoticeCommandPosition = Vector3(.223f, -.299f, -.71f)
-private val FullCommandPosition = Vector3(.223f, -.265f, -.71f)
+// 跟随头显的面板统一居中并下移 0.15 米，保留原阅读距离和缩放。
+private const val HEAD_PANEL_Y = -.15f
+private val HeadPanelPosition = Vector3(0f, HEAD_PANEL_Y, -.71f)
 
 /** 战斗 Stage 内容：手部追踪 + 左手指令面板 + 头前提示 + 3D 场景。 */
 @Composable
@@ -138,20 +136,13 @@ fun BattleStageContent(
     // 张手展开左手菜单；通知占用头前面板，失去左手追踪时也在头前提供指令。
     val showHeadPanel = controller.exitConfirmationVisible || controller.phase == GamePhase.ARENA_IDLE ||
         controller.phase == GamePhase.BATTLE_SETUP ||
-        (inTurn && (!leftReady ||
-            controller.charging || controller.resolving || controller.enemyReplacing))
-    val showLeftPanel = !showHeadPanel && leftReady && inTurn &&
+        (inTurn && !controller.resolving && (!leftReady ||
+            controller.charging || controller.enemyReplacing))
+    val showLeftPanel = !showHeadPanel && leftReady && inTurn && !controller.resolving &&
         (controller.leftMenuVisible || controller.switchMenuVisible)
-    val showStatus = !showHeadPanel && !showLeftPanel && inTurn
+    val showStatus = !showHeadPanel && !showLeftPanel && inTurn && !controller.resolving
     val needsFallbackThrow = handData.right == null
     val bagOpen = rememberBattleBag(controller, panelVisible = showHeadPanel || showLeftPanel)
-    val commandPosition by rememberUpdatedState(when (controller.commandCardSize(needsFallbackThrow, bagOpen.value)) {
-        CommandCardSize.Standard -> CommandPosition
-        CommandCardSize.Select -> SelectCommandPosition
-        CommandCardSize.Notice -> NoticeCommandPosition
-        CommandCardSize.Full -> FullCommandPosition
-    })
-
     val commandContent: @Composable () -> Unit = {
         BattleCommandPanel(
             controller = controller,
@@ -161,7 +152,6 @@ fun BattleStageContent(
             onCloseSwitch = { controller.closeSwitchMenu() },
             onUsePotion = { controller.useFirstPotion() },
             onUseRevive = { controller.useRevive() },
-            onAssist = { controller.triggerCompanionAssist() },
             onReturnToMap = saveAndReturnToRoute,
             onFallbackThrow = if (needsFallbackThrow) controller::throwBallFallback else null,
             bagOpen = bagOpen,
@@ -266,20 +256,11 @@ fun BattleStageContent(
                     slot
                 }
             }
-            var commandSlot: Entity? = null
-            var lastCommandPosition: Vector3? = null
-            // 头前通知保留右下阅读区，回合菜单单独挂到左掌锚点。
+            // 头前反馈统一居中下移；回合菜单仍挂到左掌，不重建已绑定的附件节点。
             fun bindPanels() {
-            val position = commandPosition
-            if (position != lastCommandPosition) {
-                // 通知、投球、施法和离场共用原附件，返回选招时恢复原位置。
-                val attached = commandSlot
-                if (attached == null) commandSlot = placeHead(PANEL_COMMAND, position, .50f)
-                else attached.components.get(TransformComponent::class.java)?.setPosition(position)
-                if (commandSlot != null) lastCommandPosition = position
-            }
-            placeHead(PANEL_STATUS, Vector3(.237f, -.319f, -.71f), .50f)
-            placeHead(PANEL_RESULT, Vector3(.300f, -.332f, -.78f), .60f)
+            placeHead(PANEL_COMMAND, HeadPanelPosition, .50f)
+            placeHead(PANEL_STATUS, HeadPanelPosition, .50f)
+            placeHead(PANEL_RESULT, Vector3(0f, HEAD_PANEL_Y, -.78f), .60f)
             if (PANEL_LEFT !in placed) attachments.entity(PANEL_LEFT)?.let { panel ->
                 val slot = Entity().apply {
                     components.get(TransformComponent::class.java)?.scaleBy(.50f)

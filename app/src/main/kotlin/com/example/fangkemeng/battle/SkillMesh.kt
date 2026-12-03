@@ -2,6 +2,7 @@ package com.example.fangkemeng.battle
 
 import android.content.Context
 import com.pico.spatial.core.ecs.BoundingBox
+import com.pico.spatial.core.ecs.DynamicShadowComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
@@ -290,6 +291,11 @@ internal class SkillLayerMesh(private val parent: Entity,private val name: Strin
                 val component=ModelComponent(resource,material(i))
                 components[i]=component
                 entities[i].components.set(component)
+                // 透明动态特效不参与场景阴影，避免 64 米占位包围盒影响阴影计算。
+                // 组件只作用于本实体；两个动态通道分别设置，刚性粒子的阴影保持原设置。
+                entities[i].components.set(DynamicShadowComponent(
+                    castsShadowEnabled = false, receivesShadowEnabled = false,
+                ))
             }
             visibility(i,presentation.channels[i]&&resource!=null)
         }

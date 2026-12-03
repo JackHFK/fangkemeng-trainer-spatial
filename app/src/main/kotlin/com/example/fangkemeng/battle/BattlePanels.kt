@@ -249,13 +249,10 @@ fun LeftHandMenuByPhase(
     moves: List<Move>,
     charging: Boolean,
     chargeProgress: Float,
-    companionEnergy: Float,
-    companionAssistReady: Boolean,
     onChooseNpc: () -> Unit,
     onThrowBall: () -> Unit,
     onSelectMove: (Move) -> Unit,
     onSpeakMove: (Move) -> Unit,
-    onCompanionAssist: () -> Unit,
     onUsePotion: () -> Unit,
     onBackHome: () -> Unit,
     energy: Int = 6,
@@ -323,11 +320,6 @@ fun LeftHandMenuByPhase(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                }
-                if (companionAssistReady) {
-                    MenuTicket("伙伴援助 · 治疗", trailing = "READY", dark = true, onClick = onCompanionAssist)
-                } else {
-                    CompanionEnergyBar(companionEnergy)
                 }
                 Spacer(Modifier.height(8.dp))
                 MenuTicket("换人", trailing = "SWITCH", element = null, onClick = onOpenSwitch)
@@ -413,24 +405,6 @@ private fun ChargeGauge(progress: Float) {
             Spacer(Modifier.weight(1f))
             Text(text = "MAX ×2.00", color = PokeColors.TextLo, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
-    }
-}
-
-@Composable
-private fun CompanionEnergyBar(energy: Float) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(text = "把手伸向伙伴猫充能", color = PokeColors.TextMid, fontSize = 10.sp)
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "${(energy.coerceIn(0f, 1f) * 100).toInt()}%",
-                color = PokeColors.Mint,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        HudBar(ratio = energy, height = 8.dp, fill = PokeColors.Mint, segments = 8)
     }
 }
 

@@ -310,16 +310,6 @@ class BattleScene(
         trainer?.command()
     }
 
-    /** 伴随猫援助技：在玩家方可梦身上播一束治疗粒子。 */
-    fun playCompanionAssist() {
-        val target = fangkemengHeadPosition(isPlayer = true) ?: companionPos
-        val from = Vector3(target.x, target.y + 0.5f, target.z)
-        attackParticles.play(AttackParticleType.HEAL, from, target, 1.4f)
-    }
-
-    /** 伴随猫世界坐标（content 局部）：供“摸猫充能”范围判定。 */
-    fun companionPosition(): Vector3 = Vector3(companionPos.x, COMPANION_TARGET_HEIGHT * 0.6f, companionPos.z)
-
     /** 一方伙伴倒下：隐藏对应实体。 */
     fun faint(isPlayer: Boolean) {
         val creature=if(isPlayer) playerCreature else enemyCreature
